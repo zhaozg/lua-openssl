@@ -99,6 +99,30 @@ jobs:
     - name: Test
       run: make asan
 
+  Readme:
+    # The snippets in README.md must actually run.  This job deliberately uses
+    # the distro OpenSSL (3.x) instead of a built one: several examples rely on
+    # modern primitives (chacha20-poly1305, ED25519, X25519) that do not exist
+    # in 1.0.2, so executing them against a 1.0.2 build would be a false
+    # failure.  The old versions are still covered by `make check-readme-syntax`
+    # in ci.yml, which only parses the snippets.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+    # The distro luajit, exactly like the Valgrind and clang-asan jobs: the
+    # Makefile locates the Lua headers through `pkg-config luajit --cflags`,
+    # which only resolves once libluajit-5.1-dev is installed.  Building a
+    # private Lua under $HOME/.usr would additionally need PKG_CONFIG_PATH
+    # exported for make to see it.
+    - name: depends
+      run: sudo apt update && sudo apt install -y luajit libluajit-5.1-dev libssl-dev
+    - name: run
+      run: make check-readme
+
   clang-tsan:
     runs-on: ubuntu-latest
     continue-on-error: true # FIXME: OpenSSL-3

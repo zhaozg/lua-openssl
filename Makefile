@@ -160,7 +160,8 @@ OBJS=src/asn1.o deps/auxiliar/auxiliar.o src/bio.o src/cipher.o src/cms.o src/co
      src/xstore.o src/xalgor.o src/param.o src/kdf.o                                   \
      src/callback.o src/srp.o src/mac.o src/ssl_pqc.o deps/auxiliar/subsidiar.o
 
-.PHONY: all install test info doc coveralls asan debug valgrind tsan clean check
+.PHONY: all install test info doc coveralls asan debug valgrind tsan clean \
+	check check-readme check-readme-syntax
 
 .c.o:
 	$(CC) $(CFLAGS) -c -o $@ $?
@@ -207,6 +208,18 @@ debug: all
 
 check:
 	luajit .github/shell/analyze_ldoc.lua src
+
+# Verify the Lua snippets embedded in README.md.  The `;;` in LUA_CPATH must
+# stay for the same reason as in `test`: it expands to the default cpath.
+# Requires a built module; pass LUA=... to pick a specific interpreter.
+check-readme: all
+	LUA_CPATH=$(shell pwd)/?.so\;\; $(LUA) .github/shell/check_readme.lua README.md
+
+# Syntax-only pass: needs no built module, so it can run on every CI matrix
+# entry, including the old OpenSSL versions whose ciphers/curves the examples
+# legitimately do not use.
+check-readme-syntax:
+	$(LUA) .github/shell/check_readme.lua --syntax README.md
 
 coveralls: test
 ifeq ($(CI),)

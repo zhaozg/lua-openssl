@@ -109,6 +109,37 @@ To check documentation coverage:
 make check
 ```
 
+### README Examples are Tested
+
+Every Lua block in this document is executed by CI, so a snippet that stops
+working is caught by the build instead of by a user:
+
+```bash
+make check-readme           # parse and run the snippets
+make check-readme-syntax    # parse only, no built module required
+```
+
+Examples that cannot run unattended (they need a server, a certificate in a
+variable, or they loop forever) say so in the document itself, with an HTML
+comment directly above the fence:
+
+    <!-- readme-check: skip needs a certificate in certasstring -->
+
+A `skip` (or `run`) directive also works on the fence's info string and as a
+leading Lua comment.  `--strict` fails when an unrunnable example carries no
+such marker, which keeps the set of skipped examples reviewable.  Run
+`luajit .github/shell/check_readme.lua --help` for the full option list.
+
+An example that needs a newer library than the one installed declares that
+instead of skipping, so the difference between "not supported here" and
+"broken" stays visible:
+
+    <!-- readme-check: requires openssl>=1.1.1 -->
+
+On an older library the example is skipped with both versions named.  On
+LibreSSL, whose version numbers are not comparable with OpenSSL's, the example
+still runs but a failure is reported as unverified rather than failed.
+
 ### lua-openssl Objects
 
 The following are some important lua-openssl object types:
@@ -200,8 +231,12 @@ local _, _, text, info = openssl.version()
 Test capabilities by number, never by matching the version string:
 
 ```lua
-if openssl.version_ge(3, 0) then ... end      -- providers, EVP_MAC
-if openssl.version_ge("1.1.1") then ... end   -- TLS 1.3
+if openssl.version_ge(3, 0) then
+  -- providers and EVP_MAC are available
+end
+if openssl.version_ge("1.1.1") then
+  -- TLS 1.3 is available
+end
 ```
 
 `version_ge` accepts either `(major, minor[, patch])` or a single
@@ -360,6 +395,7 @@ hmac.hmac(alg, msg, key, false) -- hex output
 
 ### Example 4: Iterate a openssl.stack_of_x509(sk_x509) object
 
+<!-- readme-check: skip iterates an sk_x509 stack supplied by the caller -->
 ```lua
 n = #sk
 for i=1, n do
@@ -369,6 +405,7 @@ end
 
 ### Example 5: read and parse certificate
 
+<!-- readme-check: skip needs a PEM certificate in certasstring -->
 ```lua
 local openssl = require('openssl')
 
@@ -399,6 +436,7 @@ test_x509()
 
 - server
 
+<!-- readme-check: skip listens on a TCP port and loops forever -->
 ```lua
 local openssl = require'openssl'
 local bio = openssl.bio
@@ -423,6 +461,7 @@ end
 
 - client
 
+<!-- readme-check: skip needs a server on 127.0.0.1:8383 and stdin input -->
 ```lua
 local openssl = require'openssl'
 local bio = openssl.bio
@@ -446,6 +485,7 @@ print(openssl.errors())
 
 ### Example 7: SSL client access github.com
 
+<!-- readme-check: skip performs a real TLS handshake with the network -->
 ```lua
 local openssl = require("openssl")
 
@@ -520,6 +560,7 @@ print('Done')
 
 ### Example 9: Ed25519 digital signatures
 
+<!-- readme-check: requires openssl>=1.1.1 -->
 ```lua
 local openssl = require('openssl')
 local pkey = openssl.pkey
@@ -544,6 +585,7 @@ print("Key successfully imported")
 
 ### Example 10: X25519 key exchange
 
+<!-- readme-check: requires openssl>=1.1.1 -->
 ```lua
 local openssl = require('openssl')
 local pkey = openssl.pkey
@@ -565,6 +607,7 @@ print("Shared secret established:", openssl.hex(alice_secret))
 
 ### Example 11: ChaCha20-Poly1305 AEAD encryption
 
+<!-- readme-check: requires openssl>=1.1.0 -->
 ```lua
 local openssl = require('openssl')
 local cipher = openssl.cipher

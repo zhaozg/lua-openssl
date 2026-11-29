@@ -45,6 +45,14 @@ jobs:
       run:
         PKG_CONFIG_PATH=$HOME/.usr/lib64/pkgconfig:$HOME/.usr/lib/pkgconfig PATH=$HOME/.usr/bin:$PATH LD_LIBRARY_PATH=$HOME/.usr/lib64:$HOME/.usr/lib make test
 
+    # Syntax-only: catches broken or truncated README snippets on every matrix
+    # entry.  Executing them here would be a false failure on 1.0.2/1.1.1,
+    # where chacha20-poly1305 / ED25519 / X25519 do not exist; the full
+    # execution runs in check.yml against the distro OpenSSL 3.x.
+    - name: Check README examples
+      run:
+        PATH=$HOME/.usr/bin:$PATH make check-readme-syntax
+
   build-msvc:
     runs-on: windows-latest
     permissions:
