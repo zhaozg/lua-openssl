@@ -99,6 +99,34 @@ jobs:
     - name: Test
       run: make asan
 
+  Readme:
+    # The snippets in README.md must actually run.  This job deliberately uses
+    # the distro OpenSSL (3.x) instead of a built one: several examples rely on
+    # modern primitives (chacha20-poly1305, ED25519, X25519) that do not exist
+    # in 1.0.2, so executing them against a 1.0.2 build would be a false
+    # failure.  The old versions are still covered by `make check-readme-syntax`
+    # in ci.yml, which only parses the snippets.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      WITH_LUA_ENGINE: LuaJIT
+      LUA: luajit2.1
+      LUAROCKS: 3.13.0
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+    - name: depends
+      run: sudo apt update && sudo apt install -y libssl-dev
+    - name: setup
+      run: .github/shell/setup_lua.sh
+    - name: run
+      run: |
+        export PATH=$HOME/.usr/bin:$PATH
+        make
+        make check-readme
+
   clang-tsan:
     runs-on: ubuntu-latest
     continue-on-error: true # FIXME: OpenSSL-3
