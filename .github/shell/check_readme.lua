@@ -784,6 +784,12 @@ local function main()
 		(mode == "exec" and module_state.describe) and ("  (" .. module_state.describe .. ")") or "")
 	printf("")
 
+	-- A syntax run compiles the blocks but never calls them: the counts end up
+	-- identical to a full run, the claim does not.  Every user-facing wording
+	-- below is derived from `action` so the summary cannot overstate what was
+	-- verified.
+	local action = (mode == "syntax") and "Compiled" or "Executed"
+
 	local sandbox = (mode == "exec") and new_sandbox() or nil
 
 	local stats = {
@@ -855,6 +861,8 @@ local function main()
 				verdict = "WOULD-RUN"
 				color = "green"
 			else
+				-- Counted in both modes: this is how many blocks reached
+				-- run_block(), which only differs in what it does with them.
 				stats.executed = stats.executed + 1
 				local block_label = string.format("%s:%d", path, block.start_line)
 				if sandbox then
@@ -922,7 +930,7 @@ local function main()
 	printf(colored("bold", string.rep("=", 60)))
 	printf("Fenced blocks        : %d", stats.blocks)
 	printf("Lua blocks           : %d (checked: %d)", stats.lua_blocks, stats.considered)
-	printf("Executed             : %d", stats.executed)
+	printf("%-20s : %d", action, stats.executed)
 	printf(colored(stats.passed > 0 and "green" or "reset", "  passed             : %d"), stats.passed)
 	printf(colored(stats.failed > 0 and "red" or "reset", "  failed             : %d"), stats.failed)
 	printf(colored("yellow", "Skipped              : %d (declared: %d, automatic: %d)"),
@@ -963,7 +971,8 @@ local function main()
 		printf(colored("yellow", "\nStrict mode: declare every non-executed example in the document."))
 		os.exit(1)
 	else
-		printf(colored("green", "\nAll checked README examples passed."))
+		printf(colored("green", "\nAll checked README examples " ..
+			(mode == "syntax" and "compile." or "passed.")))
 		os.exit(0)
 	end
 end
