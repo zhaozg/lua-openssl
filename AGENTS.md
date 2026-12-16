@@ -23,7 +23,7 @@ Your core responsibility: **Gradually modernize, secure, and document this under
 
 ### Project Status
 - **Nature**: Lua bindings for OpenSSL/LibreSSL, C extension library
-- **Current Mainline**: Supports OpenSSL >= 1.0.0 (including 1.0.x, 1.1.x, 3.x) and LibreSSL >= v3.3.6
+- **Current Mainline**: Supports OpenSSL >= 1.0.0 (including 1.0.x, 1.1.x, 3.x), LibreSSL >= v3.3.6, and Tongsuo >= 8.5.0
 - **User Profile**: Embedded systems, Nginx/OpenResty, high-performance gateways, financial payment systems
 - **Core Constraints**:
   - **ABI Compatibility**: Lua 5.1/5.2/5.3/5.4 + LuaJIT
@@ -75,6 +75,7 @@ project/
 |--------|-------------------|---------------|
 | **OpenSSL Support** | 1.1.1 / 3.0 / 3.1 / 3.2 | >= 1.0.0 (including 1.0.x, 1.1.x, 3.x) |
 | **LibreSSL Support** | 3.x | >= v3.3.6 |
+| **Tongsuo Support** | — | >= 8.5.0 (国密 fork of OpenSSL 3.x; reports an OpenSSL version number, so probe headers, not versions) |
 | **Module Structure** | Each module compiles separately | Single `openssl.so` binary |
 | **Documentation** | Strict LDoc compliance required | Mixed quality, gradual improvement needed |
 | **Test Coverage** | Weak modules identified | Comprehensive test suite (65+ test files) |
@@ -289,6 +290,8 @@ Since `private.h` centralizes compatibility, **CI matrix** should include:
 - OpenSSL 1.1.1w (LTS, verify fallback functions)
 - OpenSSL 3.0.18 / 3.5.4 / 3.6.0 (with `no-deprecated` builds)
 - LibreSSL 3.x (ensure `IS_LIBRESSL()` branches work)
+- Tongsuo 8.5.0+ (国密 build: RC2/RC4 ctrl values are absent, so the
+  `LUAOPENSSL_HAVE_*` probes in private.h must gate them)
 
 **AI Assistance Point**: When receiving "version X compilation failed" reports, first identify if the failure is due to **new code using direct version comparisons** or **missing compatibility layer in private.h**, then provide appropriate fixes.
 
