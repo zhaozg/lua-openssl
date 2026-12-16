@@ -61,13 +61,21 @@ get EVP_MD digest algorithm object
 This function retrieves a digest algorithm object by name, NID, or ASN1 object.
 The returned object can be used with digest.new() to create a digest context.
 
+Same contract as cipher.get(): nil plus a reason code ("absent" or "unknown")
+for a well-formed argument this build cannot resolve, and an argument error
+for an argument that is not an algorithm reference at all (ROADMAP R-07).
+
 @function get
 @tparam string|integer|openssl.asn1_object alg algorithm name, NID, or ASN1 object
 @treturn[1] openssl.evp_digest digest algorithm object
-@treturn[2] nil if algorithm not found
+@treturn[2] nil when the digest cannot be resolved
 @treturn[2] string error message
+@treturn[2] string reason code: "absent" when the object database knows the name
+  but this build has no implementation (--no-md4, unloaded provider), "unknown"
+  when the name/NID is not known at all
 @see digest.new
 @see digest.fetch
+@see openssl.features
 @usage
   local digest = require('openssl').digest
 
@@ -84,10 +92,7 @@ The returned object can be used with digest.new() to create a digest context.
 */
 static int openssl_digest_get(lua_State *L)
 {
-  const EVP_MD *md = get_digest(L, 1, NULL);
-
-  PUSH_OBJECT((void *)md, "openssl.evp_digest");
-  return 1;
+  return openssl_algorithm_get(L, 0);
 }
 
 #if (OPENSSL_VERSION_NUMBER >= 0x30000000L) && !defined(LIBRESSL_VERSION_NUMBER)

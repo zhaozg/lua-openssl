@@ -3,17 +3,18 @@ local openssl = require("openssl")
 local cipher = openssl.cipher
 local helper = require("helper")
 
--- cipher.get() raises on an unknown name rather than returning nil, so the
--- lookup is wrapped: a build with no AEAD ChaCha20 (1.0.2) skips the case
--- instead of failing it.  Two spellings because the OBJ database has both the
--- long ("chacha20-poly1305") and the short ("ChaCha20-Poly1305") name.
--- 1.1.x resolves the first one through the EVP_chacha20_poly1305() fallback in
--- opt_cipher() (src/misc.c): that version ships the cipher but registers it
--- under no name at all, and its NID table has no entry for it either.
+-- cipher.get() answers nil plus a reason code for a name this build does not
+-- have (contract in 3.cipher_lookup.lua), so the lookup needs no pcall: a build
+-- with no AEAD ChaCha20 (1.0.2) skips the case instead of failing it.  Two
+-- spellings because the OBJ database has both the long ("chacha20-poly1305")
+-- and the short ("ChaCha20-Poly1305") name.  1.1.x resolves the first one
+-- through the EVP_chacha20_poly1305() fallback in opt_cipher() (src/misc.c):
+-- that version ships the cipher but registers it under no name at all, and its
+-- NID table has no entry for it either.
 local function chacha20_poly1305()
   for _, name in ipairs({ "chacha20-poly1305", "ChaCha20-Poly1305" }) do
-    local ok, c = pcall(cipher.get, name)
-    if ok and c then return c end
+    local c = cipher.get(name)
+    if c then return c end
   end
   return nil
 end

@@ -31,13 +31,24 @@ get EVP_CIPHER cipher algorithm object
 This function retrieves a cipher algorithm object by name, NID, or ASN1 object.
 The returned object can be used with cipher.new() to create a cipher context.
 
+A well-formed argument that this build cannot resolve returns nil instead of
+raising: the third return value says which of the two cases it is, so a
+caller can tell "this OpenSSL has no such cipher" from "I typed it wrong"
+(ROADMAP R-07).  A wrong *type* (nil, table, boolean, a userdata of another
+class) still raises an argument error -- that is a programming mistake, not a
+property of the library.
+
 @function get
 @tparam string|integer|openssl.asn1_object alg algorithm name, NID, or ASN1 object
 @treturn[1] openssl.evp_cipher cipher algorithm object
-@treturn[2] nil if algorithm not found
+@treturn[2] nil when the cipher cannot be resolved
 @treturn[2] string error message
+@treturn[2] string reason code: "absent" when the object database knows the name
+  but this build has no implementation (--no-rc4, unloaded provider, cipher
+  dropped upstream), "unknown" when the name/NID is not known at all
 @see cipher.new
 @see cipher.fetch
+@see openssl.features
 @usage
   local cipher = require('openssl').cipher
 
@@ -47,6 +58,12 @@ The returned object can be used with cipher.new() to create a cipher context.
   -- Get cipher by NID
   local aes_256_cbc_nid = cipher.get(423)  -- NID for AES-256-CBC
 
+  -- Branch on why a lookup failed instead of pcall()
+  local c, err, why = cipher.get('rc4')
+  if not c and why == 'absent' then
+    -- this build was configured without RC4
+  end
+
   -- Use with cipher.new()
   local ctx = cipher.new(aes_256_cbc, 'key', 'iv', true)  -- true for encryption
   local encrypted = ctx:update('data')
@@ -54,10 +71,7 @@ The returned object can be used with cipher.new() to create a cipher context.
 */
 static int openssl_cipher_get(lua_State *L)
 {
-  const EVP_CIPHER *cipher = get_cipher(L, 1, NULL);
-
-  PUSH_OBJECT((void *)cipher, "openssl.evp_cipher");
-  return 1;
+  return openssl_algorithm_get(L, 1);
 }
 
 #if (OPENSSL_VERSION_NUMBER >= 0x30000000L) && !defined(LIBRESSL_VERSION_NUMBER)
@@ -820,6 +834,11 @@ static int openssl_evp_cipher_final(lua_State *L)
   lua_rawgetp(L, LUA_REGISTRYINDEX, c);
   mode = lua_tointeger(L, -1);
 
+  /* Anything still in the queue belongs to an earlier, unrelated call (the
+   * module-load probes are the usual source) and would be reported as the
+   * reason this call failed.  Same defect as ROADMAP R-01 in the KEM path. */
+  ERR_clear_error();
+
   if (mode == DO_CIPHER)
     ret = EVP_CipherFinal_ex(c, (byte *)out, &outl);
   else if (mode == DO_ENCRYPT)
@@ -833,6 +852,18 @@ static int openssl_evp_cipher_final(lua_State *L)
   if (ret == 1) {
     lua_pushlstring(L, out, outl);
     return 1;
+  }
+
+  /* A failed AEAD tag check (GCM, CCM, OCB) and a failed padding check return
+   * 0 without pushing anything at all, so ERR_reason_error_string() has
+   * nothing to say; say what actually happened instead of "UNKNOWN ERROR".
+   * ROADMAP R-07 asserts this on an SM4-GCM tag mismatch. */
+  if (ERR_peek_error() == 0) {
+    lua_pushnil(L);
+    lua_pushfstring(L, "%s failed: wrong key or IV, or a bad padding/AEAD tag",
+                    mode == DO_DECRYPT ? "decrypt final" : "final");
+    lua_pushnil(L);
+    return 3;
   }
   return openssl_pushresult(L, ret);
 }

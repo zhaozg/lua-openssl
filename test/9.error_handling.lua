@@ -76,16 +76,18 @@ function TestErrorHandling:testVerifyInitWithNilPkey()
 end
 
 function TestErrorHandling:testCipherInvalidAlgorithm()
-  -- Test cipher with invalid algorithm
-  local result, err = pcall(function()
-    return openssl.cipher.get("invalid_cipher_xyz")
-  end)
-  if result == false then
-    lu.assertNotEquals(err, nil)
-  else
-    -- get() may return nil for invalid algorithm
-    lu.assertEquals(result, nil)
-  end
+  -- A name this library does not know: nil, a message and the reason code
+  -- "unknown" -- not an argument error (that is only for the wrong type).
+  -- See the four-outcome contract in 3.cipher_lookup.lua.
+  local c, err, why = openssl.cipher.get("invalid_cipher_xyz")
+  lu.assertEquals(c, nil)
+  lu.assertNotEquals(err, nil)
+  lu.assertEquals(why, "unknown")
+
+  local d, derr, dwhy = openssl.digest.get("invalid_digest_xyz")
+  lu.assertEquals(d, nil)
+  lu.assertNotEquals(derr, nil)
+  lu.assertEquals(dwhy, "unknown")
 end
 
 function TestErrorHandling:testPushResultPattern()

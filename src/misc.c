@@ -136,6 +136,136 @@ get_cipher(lua_State *L, int idx, const char *alg)
   return c;
 }
 
+/* ---------------------------------------------------------------------------
+ * "The algorithm is not here" contract (ROADMAP R-07)
+ *
+ * cipher.get() and digest.get() used to answer every failed lookup with
+ * luaL_argerror("must be a string, NID number or asn1_object identity cipher
+ * method").  When the argument was a perfectly good string that is never what
+ * happened: the caller wrote a name and was told his argument had the wrong
+ * type.  Four outcomes are now told apart:
+ *
+ *   present    -> the algorithm object
+ *   absent     -> nil, message, "absent"   the object database knows the name
+ *                 (OBJ_txt2nid() gives a NID) but this build has no
+ *                 implementation: --no-rc5, a provider that is not loaded, or
+ *                 the algorithm dropped upstream (Tongsuo removes RC2)
+ *   misspelled -> nil, message, "unknown"  neither the library nor its object
+ *                 database knows the name; a typo, or an algorithm from
+ *                 another library
+ *   wrong type -> luaL_argerror, unchanged: that one really is a type error
+ *
+ * The third return value is the stable code to branch on (a message is for
+ * humans and changes wording); it is the same pair the tests assert and the
+ * one ``openssl.features()`` answers for real, so a script can do
+ *
+ *   local c, err, why = cipher.get(name)
+ *   if not c and why == "absent" then ... end
+ *
+ * Nothing here compares version numbers: the object database is asked.
+ * ------------------------------------------------------------------------- */
+
+/* Pushes nil, message, code; returns 3.  `is_cipher` picks the wording and the
+ * cross-class hint.  Callers reach this only after the argument type was
+ * accepted, so the switches cover exactly string, number and asn1_object. */
+int
+openssl_push_algorithm_missing(lua_State *L, int idx, int is_cipher)
+{
+  const char *what = is_cipher ? "cipher" : "digest";
+  const char *other = is_cipher ? "digest" : "cipher";
+  int         type = lua_type(L, idx);
+  int         nid = NID_undef;
+  int         known = 0;
+  int         cross = 0;
+  const char *sn = NULL;
+  const char *shown = NULL;
+
+  if (type == LUA_TSTRING) {
+    shown = lua_tostring(L, idx);
+    nid = OBJ_txt2nid(shown);
+    /* OBJ_txt2nid() also takes a numeric OID, and then there is no short name
+     * for it -- the NID is what makes it known here. */
+    known = (nid != NID_undef);
+  } else {
+    if (type == LUA_TNUMBER)
+      nid = (int)lua_tointeger(L, idx);
+    else
+      nid = OBJ_obj2nid(CHECK_OBJECT(idx, ASN1_OBJECT, "openssl.asn1_object"));
+    if (nid != NID_undef) sn = OBJ_nid2sn(nid);
+    /* a NID is only "known" when the object database can name it again;
+     * cipher.get(99999) must not claim the build lacks NID 99999 */
+    known = (sn != NULL);
+    shown = sn;
+  }
+  if (nid != NID_undef && sn == NULL) sn = OBJ_nid2sn(nid);
+  if (shown == NULL) shown = sn;
+
+  /* Known, but as the other kind of algorithm: cipher.get(<sha256 NID>) */
+  if (known)
+    cross = is_cipher ? (EVP_get_digestbynid(nid) != NULL) : (EVP_get_cipherbynid(nid) != NULL);
+
+  lua_pushnil(L);
+  if (known && !cross) {
+    /* known to the object database, no implementation in this build */
+    if (sn != NULL && shown != NULL && strcmp(sn, shown) != 0)
+      lua_pushfstring(L, "%s '%s' has no implementation in this build (NID %d, %s)",
+                      what, shown, nid, sn);
+    else if (shown != NULL)
+      lua_pushfstring(L, "%s '%s' has no implementation in this build (NID %d)",
+                      what, shown, nid);
+    else
+      lua_pushfstring(L, "%s NID %d has no implementation in this build", what, nid);
+    lua_pushliteral(L, "absent");
+  } else if (cross) {
+    /* the NID resolves, but to the other kind of algorithm: not "absent",
+     * there is nothing this build could add */
+    lua_pushfstring(L, "%s '%s' is a %s, not a %s (NID %d)", what, shown, other, what, nid);
+    lua_pushliteral(L, "unknown");
+  } else {
+    /* not in the object database either: this library cannot tell a typo
+     * from an algorithm that was removed from its tables */
+    if (type == LUA_TSTRING)
+      lua_pushfstring(L, "unknown %s '%s'", what, lua_tostring(L, idx));
+    else if (type == LUA_TNUMBER)
+      lua_pushfstring(L, "unknown %s NID %d", what, (int)lua_tointeger(L, idx));
+    else
+      lua_pushfstring(L, "unknown %s (asn1 object without a %s algorithm)", what, what);
+    lua_pushliteral(L, "unknown");
+  }
+  return 3;
+}
+
+/* Body shared by cipher.get() and digest.get(): look the argument up, and on
+ * failure either complain about the type (a real programming error) or answer
+ * the absent/unknown contract above. */
+int
+openssl_algorithm_get(lua_State *L, int is_cipher)
+{
+  const void *alg = is_cipher ? (const void *)opt_cipher(L, 1, NULL)
+                              : (const void *)opt_digest(L, 1, NULL);
+  int type;
+
+  if (alg != NULL) {
+    PUSH_OBJECT((void *)alg, is_cipher ? "openssl.evp_cipher" : "openssl.evp_digest");
+    return 1;
+  }
+
+  type = lua_type(L, 1);
+  if (type == LUA_TSTRING || type == LUA_TNUMBER)
+    return openssl_push_algorithm_missing(L, 1, is_cipher);
+
+  if (type == LUA_TUSERDATA &&
+      (auxiliar_getclassudata(L, "openssl.asn1_object", 1) ||
+       auxiliar_getclassudata(L, is_cipher ? "openssl.evp_cipher" : "openssl.evp_digest", 1)))
+    return openssl_push_algorithm_missing(L, 1, is_cipher);
+
+  /* nil, none, table, boolean, function, or a userdata of another class: the
+   * argument is not an algorithm reference at all. */
+  return luaL_argerror(L, 1, is_cipher
+                       ? "must be a string, NID number or asn1_object identity cipher method"
+                       : "must be a string, NID number or asn1_object identity digest method");
+}
+
 BIGNUM *
 BN_get(lua_State *L, int i)
 {

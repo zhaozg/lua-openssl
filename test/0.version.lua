@@ -196,11 +196,10 @@ function TestVersion:testFeaturesProbeTheLibrary()
     lu.assertIsBoolean(f[name], "features." .. name .. " should be a boolean")
   end
 
-  -- cipher.get() raises on a name it cannot resolve, so probe it through pcall:
-  -- the probe and the accessor must still answer the same question.
+  -- cipher.get() returns nil (plus a reason code) for a name this build does
+  -- not have -- it no longer raises, see the contract in 3.cipher_lookup.lua.
   local function has_cipher(name)
-    local ok, c = pcall(openssl.cipher.get, name)
-    return ok and c ~= nil
+    return openssl.cipher.get(name) ~= nil
   end
 
   lu.assertEquals(f.sm3, openssl.digest.get("sm3") ~= nil, "features.sm3 vs digest.get('sm3')")

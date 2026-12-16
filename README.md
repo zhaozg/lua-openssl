@@ -308,11 +308,55 @@ if f.sm4 then
 end
 ```
 
-The fields are `sm2`, `sm3`, `sm4`, `rc2` and `rc4`. Use it instead of calling
-`cipher.get()` and catching the error: that call raises on a name it cannot
-resolve, and the message says nothing about whether the algorithm is missing or
-the name was misspelled. Any other algorithm is still asked for with
-`cipher.get()` / `digest.get()` directly.
+The fields are `sm2`, `sm3`, `sm4`, `rc2` and `rc4`. Any other algorithm is
+asked for with `cipher.get()` / `digest.get()`, which tell the four outcomes
+apart instead of answering everything with a type complaint:
+
+| outcome | result |
+|---------|--------|
+| present | the algorithm object |
+| absent | `nil, message, "absent"` — the object database knows the name (it has a NID), this build has no implementation: `--no-rc4`, a provider that is not loaded, RC2 dropped by Tongsuo |
+| misspelled | `nil, message, "unknown"` — nothing knows the name |
+| wrong type | raises an argument error: `nil`, a table, a userdata of another class |
+
+```lua
+local c, err, why = openssl.cipher.get("rc4")
+if not c then
+  if why == "absent" then
+    -- configured out of this build, or provided by an engine that is not loaded
+  else
+    -- no such algorithm anywhere: "unknown"
+  end
+  print(err, why)
+end
+```
+
+The message is for a human and reads like
+`cipher 'rc5-ecb' has no implementation in this build (NID 121, RC5-ECB)`;
+the third value is the stable part to branch on. `cipher.get()` no longer
+raises for a name it cannot resolve, so a `pcall()` around it is only needed
+for a wrong argument type.
+
+### 国密 TLS (TLCP / NTLS) is out of scope
+
+SM2, SM3 and SM4 are supported and tested as *algorithms*: `openssl.features()`
+reports them, `test/sm2.lua` signs with SM2, `test/2.sm.lua` checks the
+published SM3 and SM4 vectors plus HMAC-SM3, and `test/3.cipher_lookup.lua`
+covers the SM4-GCM tag check.
+
+A TLCP / NTLS **handshake** is not supported. `ssl.ctx_new()` maps only the
+TLS and DTLS method spellings, so a 国密 TLS connection cannot be started from
+this module even on a Tongsuo build that exports `TLCP_method()` and
+`NTLS_method()`:
+
+```text
+openssl.ssl.ctx_new("TLCP")
+  -> bad argument #1 to '?' (only support TLS, DTLS to negotiate highest
+     available SSL/TLS or DTLS version above openssl v1.1.0 ...)
+```
+
+Nothing in `test/` covers a 国密 handshake, and nothing claims to. Treat
+TLCP/NTLS as unsupported rather than as untested.
 
 ### Style
 

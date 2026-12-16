@@ -553,6 +553,11 @@ const EVP_MD* opt_digest(lua_State* L, int idx, const char* def_alg);
 const EVP_MD* get_digest(lua_State* L, int idx, const char* def_alg);
 const EVP_CIPHER* opt_cipher(lua_State* L, int idx, const char* def_alg);
 const EVP_CIPHER* get_cipher(lua_State* L, int idx, const char* def_alg);
+/* cipher.get()/digest.get(): the argument was accepted but the algorithm is
+ * not in this build -- pushes nil, message, "absent"|"unknown" (ROADMAP R-07). */
+int openssl_push_algorithm_missing(lua_State*L, int idx, int is_cipher);
+/* body shared by cipher.get() and digest.get(); is_cipher picks the lookup */
+int openssl_algorithm_get(lua_State*L, int is_cipher);
 BIGNUM *BN_get(lua_State *L, int i);
 int openssl_engine(lua_State *L);
 int openssl_pkey_is_private(EVP_PKEY* pkey);
