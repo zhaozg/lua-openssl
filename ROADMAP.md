@@ -187,10 +187,12 @@ in the message.
 - [x] `is_openssl3()` now reads `helper.info.is_3_plus` / `helper.info.num` instead of
       `ssl_ver:match("LibreSSL")` plus a bare `0x30500000` comparison; the 3.5 threshold is
       `helper.version_ge(3, 5, 0)`
-- [ ] The `else` branch ("encapsulate not yet supported") becoming a hard failure is a
+- [x] The `else` branch ("encapsulate not yet supported") becoming a hard failure is a
       **M2** item — it cannot be asserted before R-01 is fixed.  In the meantime it is a
       `lu.skip` naming the defect, so the two KEM round-trip cases show up as
       `# SKIP ML-KEM-512 encapsulate is not implemented yet: unknown object name`
+      — **done in M2**: R-01 replaced the API, the branch is gone and both KEM round-trip
+      cases are hard assertions (`# Ran ... 0 failures`, no ML-KEM skip left)
       instead of passing silently
 
 ---
@@ -279,7 +281,8 @@ Pick one and make it explicit:
       property query + provider load; return `boolean`
 - [ ] Option B — keep it a no-op, but document it in LDoc ("no-op on OpenSSL 3.x, always
       returns false") **and** add `lu.assertEquals(select("#", openssl.FIPS_mode()), 1)`
-      so the arity is pinned
+      so the arity is pinned — **not taken**: Option A was implemented, so the arity
+      assertion it asks for is the one `test/test.lua` now makes unconditionally
 - [x] Either way: `test/test.lua:17` must stop skipping on 3.x
 
 **Done when**: the function has a documented, tested contract on both `< 3.0` and `>= 3.0`.
@@ -406,9 +409,11 @@ ssl.is_pqc_available("NOT-A-REAL-PQC-ALGORITHM")      -> false   (module: correc
 ctx:is_pqc_available("NOT-A-REAL-PQC-ALGORITHM")      -> true    (method: wrong)
 ```
 
-- [ ] Read the name from index 2 when `lua_gettop() >= 2`, and make the documented
+- [x] Read the name from index 2 when `lua_gettop() >= 2`, and make the documented
       `ctx:is_pqc_available("ML-DSA-44")` work; the pinned test
       (`testCtxIsPqcAvailableIgnoresArgument`) must then flip to `assertFalse`
+      — done in M2: the method form reads index 2 and the case is now
+      `testCtxIsPqcAvailableChecksItsArgument`, which asserts `false` for a bogus name
 
 ### R-12 — `openssl_pushparams` pushes a pointer where an integer is expected (P1)
 
