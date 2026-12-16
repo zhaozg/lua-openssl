@@ -7,6 +7,12 @@
  * This module extends the ssl.ctx object with PQC-specific configuration
  * methods, conditionally compiled when OpenSSL 3.x has PQC provider support.
  *
+ * Group and signature names are the ones the *TLS* layer knows, which are not
+ * the EVP names: "MLKEM768" is a group, "ML-KEM-768" is a key type.  Every
+ * name goes through SSL_CTX_set1_groups_list() / SSL_CTX_set1_sigalgs_list()
+ * before it is used or listed, so ssl.list_pqc_algorithms() tells the truth
+ * about the current build rather than about a hardcoded table.
+ *
  * @module ssl.pqc
  * @usage
  *   local ssl = require('openssl').ssl
@@ -15,8 +21,11 @@
  *   -- Set PQC signature algorithms for TLS 1.3
  *   ctx:set_pqc_sigalgs("ML-DSA-44", "ML-DSA-65")
  *
- *   -- Set PQC KEM groups for hybrid key exchange
- *   ctx:set_pqc_groups("ML-KEM-768", "X25519+ML-KEM-768")
+ *   -- Set PQC KEM groups (pure and hybrid)
+ *   ctx:set_pqc_groups("MLKEM768", "X25519MLKEM768")
+ *
+ *   -- What does this build actually support?
+ *   local algs = ssl.list_pqc_algorithms()
  */
 
 #include "openssl.h"
@@ -56,33 +65,31 @@ ssl_pqc_set_groups_list(SSL_CTX *ctx, const char *groups)
 #define ssl_pqc_set_groups_list  SSL_CTX_set1_groups_list
 
 /* ========================================================================
- * PQC Algorithm Name Tables
+ * Candidate name tables
  *
- * These tables map human-readable PQC algorithm names to their
- * OpenSSL signature algorithm string representations for use with
- * SSL_CTX_set1_sigalgs_list().
+ * Every entry below is a *candidate*: it is checked against the TLS layer
+ * before it is used or reported (see ssl_pqc_group_accepted() below).  A
+ * spelling this OpenSSL does not know is simply dropped, instead of being
+ * passed on and rejected later.
  *
- * The names follow both old OQS provider conventions and the
- * standardized NIST names (OpenSSL 3.5+).
+ * Two name spaces are involved and they are not interchangeable: EVP key
+ * types are hyphenated ("ML-KEM-768"), TLS group names are compact
+ * ("MLKEM768").  SSL_CTX_set1_groups_list() only takes the second, which is
+ * why the entries here are spelled the way the TLS layer wants them.
  * ======================================================================== */
 
 /**
- * PQC signature algorithms for TLS 1.3.
- * These algorithms use internal hashing (no external digest needed).
+ * PQC signature algorithm names for TLS 1.3.
+ * These algorithms hash internally and need no separate digest.
  */
 static const char *pqc_sig_algs[] = {
-    /* ML-DSA (FIPS 204) - Standardized NIST names */
+    /* ML-DSA (FIPS 204).  TLS accepts both the hyphenated and the compact
+     * spelling; the hyphenated one is the registered short name. */
     "ML-DSA-44",
     "ML-DSA-65",
     "ML-DSA-87",
-    /* ML-DSA - Old OQS provider names */
-    "DILITHIUM2",
-    "DILITHIUM3",
-    "DILITHIUM5",
-    /* Falcon */
-    "FALCON512",
-    "FALCON1024",
-    /* SLH-DSA (FIPS 205) - Standardized NIST names */
+    /* SLH-DSA (FIPS 205): present in upstream OpenSSL 3.5, not in Tongsuo
+     * 8.5.0.  Kept as candidates -- the probe decides whether they exist. */
     "SLH-DSA-SHA2-128S",
     "SLH-DSA-SHA2-128F",
     "SLH-DSA-SHA2-192S",
@@ -95,93 +102,108 @@ static const char *pqc_sig_algs[] = {
     "SLH-DSA-SHAKE-192F",
     "SLH-DSA-SHAKE-256S",
     "SLH-DSA-SHAKE-256F",
-    /* SLH-DSA - Old OQS provider names */
+    /* Old OQS provider names, for builds that load oqsprovider */
+    "DILITHIUM2",
+    "DILITHIUM3",
+    "DILITHIUM5",
+    "FALCON512",
+    "FALCON1024",
     "SPHINCS+-SHA256-128S",
-    "SPHINCS+-SHA256-128F",
-    "SPHINCS+-SHA256-192S",
-    "SPHINCS+-SHA256-192F",
-    "SPHINCS+-SHA256-256S",
     "SPHINCS+-SHA256-256F",
     "SPHINCS+-SHAKE256-128S",
-    "SPHINCS+-SHAKE256-128F",
-    "SPHINCS+-SHAKE256-192S",
-    "SPHINCS+-SHAKE256-192F",
-    "SPHINCS+-SHAKE256-256S",
     "SPHINCS+-SHAKE256-256F",
     NULL
 };
 
 /**
- * PQC KEM groups for TLS 1.3 key exchange.
- * These include both pure PQC groups and hybrid groups (PQC + traditional).
+ * Pure ML-KEM groups, no classical component.
  */
 static const char *pqc_kem_groups[] = {
-    /* ML-KEM (FIPS 203) - Standardized NIST names */
-    "ML-KEM-512",
-    "ML-KEM-768",
-    "ML-KEM-1024",
-    /* ML-KEM - Old OQS provider names */
+    /* ML-KEM (FIPS 203) */
+    "MLKEM512",
+    "MLKEM768",
+    "MLKEM1024",
+    /* Old OQS provider names */
     "KYBER512",
     "KYBER768",
     "KYBER1024",
-    /* Hybrid groups (PQC + traditional) */
-    "X25519+ML-KEM-512",
-    "X25519+ML-KEM-768",
-    "X25519+ML-KEM-1024",
-    "P256+ML-KEM-512",
-    "P256+ML-KEM-768",
-    "P384+ML-KEM-1024",
-    "X448+ML-KEM-1024",
+    NULL
+};
+
+/**
+ * Hybrid groups: ML-KEM combined with a classical key exchange.
+ */
+static const char *pqc_hybrid_groups[] = {
+    "X25519MLKEM768",
+    "SecP256r1MLKEM768",
+    "SecP384r1MLKEM1024",
+    /* 国密 hybrid group, Tongsuo 8.5.0 */
+    "curveSM2MLKEM768",
     NULL
 };
 
 /* ========================================================================
- * Helper: check if a PQC algorithm is available in the current OpenSSL
- * provider configuration.
+ * Name probes
  *
- * Uses EVP_PKEY_keygen to probe algorithm availability.
- * Returns 1 if available, 0 otherwise.
+ * "Is this PQC algorithm available" has to be answered by the layer that
+ * will eventually consume the name.  A keygen probe (EVP_PKEY_keygen_init)
+ * says yes for "ML-KEM-768" -- a fine EVP key type -- and the TLS group
+ * list then rejects that very string, so the tables used to advertise names
+ * that every set_* call refused (ROADMAP R-11).  Ask
+ * SSL_CTX_set1_groups_list() / SSL_CTX_set1_sigalgs_list() on a throwaway
+ * context instead: what they take is usable by definition, what they refuse
+ * is not.
+ *
+ * Each call costs a temporary SSL_CTX and a table walk, and the answers
+ * change only with the provider configuration, so no cache is kept.
  * ======================================================================== */
 static int
-pqc_algorithm_available(const char *alg_name)
+ssl_pqc_group_accepted(const char *name)
 {
-    EVP_PKEY_CTX *ctx = NULL;
-    int ret = 0;
-    int nid;
+    SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+    int ok;
 
-    /* Try OBJ_txt2nid first (works for registered OIDs) */
-    nid = OBJ_txt2nid(alg_name);
-    if (nid == NID_undef) {
-        /* Fall back to luaopenssl_pkey_name2type for case-insensitive lookup */
-        nid = luaopenssl_pkey_name2type(alg_name);
-    }
-
-    if (nid == NID_undef)
-        return 0;
-
-    ctx = EVP_PKEY_CTX_new_id(nid, NULL);
     if (ctx == NULL)
         return 0;
 
-    if (EVP_PKEY_keygen_init(ctx) == 1) {
-        /* Keygen init succeeded, algorithm is available */
-        ret = 1;
-    }
+    ERR_clear_error();
+    ok = ssl_pqc_set_groups_list(ctx, name) > 0 ? 1 : 0;
+    SSL_CTX_free(ctx);
+    /* A refused name is the normal case while filling a list from the
+     * candidates; do not leave that in the error queue. */
+    ERR_clear_error();
+    return ok;
+}
 
-    EVP_PKEY_CTX_free(ctx);
-    return ret;
+static int
+ssl_pqc_sigalg_accepted(const char *name)
+{
+    SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+    int ok;
+
+    if (ctx == NULL)
+        return 0;
+
+    ERR_clear_error();
+    ok = ssl_pqc_set_sigalgs_list(ctx, name) > 0 ? 1 : 0;
+    SSL_CTX_free(ctx);
+    ERR_clear_error();
+    return ok;
 }
 
 /* ========================================================================
- * Helper: build a colon-separated list of available PQC algorithms
- * from a table of candidate names.
+ * Helper: build a colon-separated list of the names the TLS layer accepts.
  *
- * Returns a newly allocated string (caller must OPENSSL_free), or NULL
- * if no algorithms from the table are available.
+ * is_group picks the probe: 1 for groups, 0 for signature algorithms.
+ * Returns a newly allocated string (caller must OPENSSL_free), or NULL when
+ * nothing from the candidates was accepted.
  * ======================================================================== */
 static char *
-build_available_list(lua_State *L, const char *candidates[], int from_lua_args)
+build_available_list(lua_State *L, const char *candidates[], int from_lua_args,
+                     int is_group)
 {
+    int (*accepted)(const char *) = is_group ? ssl_pqc_group_accepted
+                                             : ssl_pqc_sigalg_accepted;
     BIO *bio = BIO_new(BIO_s_mem());
     int count = 0;
     int i;
@@ -194,7 +216,7 @@ build_available_list(lua_State *L, const char *candidates[], int from_lua_args)
         int n = lua_gettop(L);
         for (i = 1; i <= n; i++) {
             const char *name = luaL_checkstring(L, i);
-            if (pqc_algorithm_available(name)) {
+            if (accepted(name)) {
                 if (count > 0)
                     BIO_printf(bio, ":");
                 BIO_printf(bio, "%s", name);
@@ -204,7 +226,7 @@ build_available_list(lua_State *L, const char *candidates[], int from_lua_args)
     } else {
         /* Build list from static table, checking availability */
         for (i = 0; candidates[i] != NULL; i++) {
-            if (pqc_algorithm_available(candidates[i])) {
+            if (accepted(candidates[i])) {
                 if (count > 0)
                     BIO_printf(bio, ":");
                 BIO_printf(bio, "%s", candidates[i]);
@@ -232,12 +254,14 @@ build_available_list(lua_State *L, const char *candidates[], int from_lua_args)
 }
 
 /* ========================================================================
- * openssl_ssl_ctx_set_pqc_sigalgs - Configure PQC signature algorithms
- *
  * Sets the signature algorithms for TLS 1.3 handshake to include
  * PQC algorithms. Accepts a list of algorithm names as varargs.
  * If no arguments given, auto-detects and enables all available
  * PQC signature algorithms.
+ *
+ * A name the TLS layer does not accept (a typo, or an algorithm this
+ * OpenSSL does not have) is dropped; when nothing is left the call
+ * returns nil and a message instead of silently configuring nothing.
  *
  * Usage from Lua:
  *   ctx:set_pqc_sigalgs("ML-DSA-44", "ML-DSA-65")
@@ -268,10 +292,10 @@ openssl_ssl_ctx_set_pqc_sigalgs(lua_State *L)
 
     if (lua_gettop(L) == 0) {
         /* No arguments: auto-detect all available PQC signature algorithms */
-        sigalgs_list = build_available_list(L, pqc_sig_algs, 0);
+        sigalgs_list = build_available_list(L, pqc_sig_algs, 0, 0);
     } else {
         /* Use user-specified algorithm names */
-        sigalgs_list = build_available_list(L, NULL, 1);
+        sigalgs_list = build_available_list(L, NULL, 1, 0);
     }
 
     if (sigalgs_list == NULL) {
@@ -295,14 +319,16 @@ openssl_ssl_ctx_set_pqc_sigalgs(lua_State *L)
 
 /* ========================================================================
  * openssl_ssl_ctx_set_pqc_groups - Configure PQC KEM groups
- *
  * Sets the supported groups (key exchange curves) for TLS handshake
  * to include PQC KEM algorithms. Accepts a list of group names as varargs.
  * If no arguments given, auto-detects and enables all available
  * PQC KEM groups.
  *
+ * Group names are the TLS spellings ("MLKEM768"), not the EVP key type
+ * names ("ML-KEM-768"); see ssl.list_pqc_algorithms().  Names the TLS layer
+ * refuses are dropped, and nothing left means nil plus a message.
  * Usage from Lua:
- *   ctx:set_pqc_groups("ML-KEM-768", "X25519+ML-KEM-768")
+ *   ctx:set_pqc_groups("MLKEM768", "X25519MLKEM768")
  *   ctx:set_pqc_groups()  -- auto-detect all available
  *
  * @function set_pqc_groups
@@ -314,8 +340,8 @@ openssl_ssl_ctx_set_pqc_sigalgs(lua_State *L)
  * @see openssl/ssl.h:SSL_CTX_set1_groups_list
  * @usage
  *   local ctx = ssl.ctx_new('TLS')
- *   if ctx:set_pqc_groups("ML-KEM-768") then
- *     print("ML-KEM-768 configured for TLS key exchange")
+ *   if ctx:set_pqc_groups("MLKEM768") then
+ *     print("MLKEM768 configured for TLS key exchange")
  *   end
  * ======================================================================== */
 static int
@@ -330,13 +356,13 @@ openssl_ssl_ctx_set_pqc_groups(lua_State *L)
 
     if (lua_gettop(L) == 0) {
         /* No arguments: auto-detect all available PQC KEM groups */
-        groups_list = build_available_list(L, pqc_kem_groups, 0);
+        groups_list = build_available_list(L, pqc_kem_groups, 0, 1);
     } else {
         /* Use user-specified group names */
-        groups_list = build_available_list(L, NULL, 1);
+        groups_list = build_available_list(L, NULL, 1, 1);
     }
-
     if (groups_list == NULL) {
+        lua_pushnil(L);
         lua_pushnil(L);
         lua_pushstring(L, "No PQC KEM groups available");
         return 2;
@@ -359,11 +385,11 @@ openssl_ssl_ctx_set_pqc_groups(lua_State *L)
  * openssl_ssl_ctx_set_pqc_hybrid_groups - Configure hybrid PQC+traditional groups
  *
  * Sets the supported groups to include hybrid key exchange groups
- * (e.g., X25519+ML-KEM-768, P256+ML-KEM-768). These groups combine
+ * (e.g., X25519MLKEM768, SecP256r1MLKEM768). These groups combine
  * a traditional key exchange with a PQC KEM for hybrid security.
  *
  * Usage from Lua:
- *   ctx:set_pqc_hybrid_groups("X25519+ML-KEM-768", "P256+ML-KEM-768")
+ *   ctx:set_pqc_hybrid_groups("X25519MLKEM768", "SecP256r1MLKEM768")
  *   ctx:set_pqc_hybrid_groups()  -- auto-detect all available hybrid groups
  *
  * @function set_pqc_hybrid_groups
@@ -375,8 +401,8 @@ openssl_ssl_ctx_set_pqc_groups(lua_State *L)
  * @see openssl/ssl.h:SSL_CTX_set1_groups_list
  * @usage
  *   local ctx = ssl.ctx_new('TLS')
- *   if ctx:set_pqc_hybrid_groups("X25519+ML-KEM-768") then
- *     print("Hybrid X25519+ML-KEM-768 configured")
+ *   if ctx:set_pqc_hybrid_groups("X25519MLKEM768") then
+ *     print("Hybrid X25519MLKEM768 configured")
  *   end
  * ======================================================================== */
 static int
@@ -389,27 +415,16 @@ openssl_ssl_ctx_set_pqc_hybrid_groups(lua_State *L)
     /* Remove ctx from stack, leaving only group names */
     lua_remove(L, 1);
 
-    /* Hybrid groups contain '+' character (e.g., "X25519+ML-KEM-768") */
-    static const char *hybrid_groups[] = {
-        "X25519+ML-KEM-512",
-        "X25519+ML-KEM-768",
-        "X25519+ML-KEM-1024",
-        "P256+ML-KEM-512",
-        "P256+ML-KEM-768",
-        "P384+ML-KEM-1024",
-        "X448+ML-KEM-1024",
-        NULL
-    };
-
     if (lua_gettop(L) == 0) {
         /* No arguments: auto-detect all available hybrid groups */
-        groups_list = build_available_list(L, hybrid_groups, 0);
+        groups_list = build_available_list(L, pqc_hybrid_groups, 0, 1);
     } else {
         /* Use user-specified group names */
-        groups_list = build_available_list(L, NULL, 1);
+        groups_list = build_available_list(L, NULL, 1, 1);
     }
 
     if (groups_list == NULL) {
+        lua_pushnil(L);
         lua_pushnil(L);
         lua_pushstring(L, "No hybrid PQC groups available");
         return 2;
@@ -429,66 +444,75 @@ openssl_ssl_ctx_set_pqc_hybrid_groups(lua_State *L)
 }
 
 /* ========================================================================
- * openssl_ssl_ctx_get_pqc_sigalgs - Get configured PQC signature algorithms
+ * openssl_ssl_ctx_available_pqc_sigalgs - List usable PQC signature algs
  *
- * Returns a table of currently configured PQC signature algorithms
- * on the SSL context. This queries the SSL_CTX for its sigalgs list.
+ * Returns the PQC signature algorithms this build can use in TLS 1.3.
+ *
+ * Named available_pqc_sigalgs and not get_pqc_sigalgs: OpenSSL has no API to
+ * read the sigalgs list back off an SSL_CTX (SSL_CTX_get0_sigalgs does not
+ * exist; SSL_get1_groups only covers a connection's group list), so this
+ * cannot answer "what did I configure on this ctx".  It answers "what can I
+ * configure here", which is the question the tables can answer truthfully.
  *
  * Usage from Lua:
- *   local sigalgs = ctx:get_pqc_sigalgs()
+ *   local sigalgs = ctx:available_pqc_sigalgs()
  *
- * @function get_pqc_sigalgs
- * @tparam ssl.ctx ctx SSL context object
- * @treturn table Array of PQC signature algorithm names
- * @treturn[2] nil on failure
- * @treturn[2] string error message
+ * @function available_pqc_sigalgs
+ * @tparam ssl.ctx ctx SSL context object (only for the row itself; availability
+ *                        is a property of the provider configuration)
+ * @treturn table array of PQC signature algorithm names accepted by TLS
+ * @usage
+ *   local ctx = ssl.ctx_new('TLS')
+ *   local algs = ctx:available_pqc_sigalgs()
  * ======================================================================== */
 static int
-openssl_ssl_ctx_get_pqc_sigalgs(lua_State *L)
+openssl_ssl_ctx_available_pqc_sigalgs(lua_State *L)
 {
     SSL_CTX *ctx = CHECK_OBJECT(1, SSL_CTX, "openssl.ssl_ctx");
-    /* Return a table of available PQC signature algorithms */
+    int i, idx = 1;
+
     (void)ctx;
     lua_newtable(L);
-    {
-        int i, idx = 1;
-        for (i = 0; pqc_sig_algs[i] != NULL; i++) {
-            if (pqc_algorithm_available(pqc_sig_algs[i])) {
-                lua_pushstring(L, pqc_sig_algs[i]);
-                lua_rawseti(L, -2, idx++);
-            }
+    for (i = 0; pqc_sig_algs[i] != NULL; i++) {
+        if (ssl_pqc_sigalg_accepted(pqc_sig_algs[i])) {
+            lua_pushstring(L, pqc_sig_algs[i]);
+            lua_rawseti(L, -2, idx++);
         }
     }
     return 1;
 }
 
 /* ========================================================================
- * openssl_ssl_ctx_get_pqc_groups - Get configured PQC KEM groups
+ * openssl_ssl_ctx_available_pqc_groups - List usable PQC KEM groups
  *
- * Returns a table of currently configured PQC KEM groups
- * on the SSL context.
+ * Returns the PQC KEM groups (pure and hybrid) this build can use in TLS
+ * 1.3.  Same naming note as available_pqc_sigalgs().
  *
  * Usage from Lua:
- *   local groups = ctx:get_pqc_groups()
+ *   local groups = ctx:available_pqc_groups()
  *
- * @function get_pqc_groups
- * @tparam ssl.ctx ctx SSL context object
- * @treturn table Array of PQC KEM group names
- * @treturn[2] nil on failure
- * @treturn[2] string error message
+ * @function available_pqc_groups
+ * @tparam ssl.ctx ctx SSL context object (only for the row itself)
+ * @treturn table array of PQC group names accepted by TLS
+ * @usage
+ *   local ctx = ssl.ctx_new('TLS')
+ *   local groups = ctx:available_pqc_groups()
  * ======================================================================== */
 static int
-openssl_ssl_ctx_get_pqc_groups(lua_State *L)
+openssl_ssl_ctx_available_pqc_groups(lua_State *L)
 {
     SSL_CTX *ctx = CHECK_OBJECT(1, SSL_CTX, "openssl.ssl_ctx");
-    /* Return a table of available PQC KEM groups */
+    const char **tables[2];
+    int t, i, idx = 1;
+
     (void)ctx;
     lua_newtable(L);
-    {
-        int i, idx = 1;
-        for (i = 0; pqc_kem_groups[i] != NULL; i++) {
-            if (pqc_algorithm_available(pqc_kem_groups[i])) {
-                lua_pushstring(L, pqc_kem_groups[i]);
+    tables[0] = pqc_kem_groups;
+    tables[1] = pqc_hybrid_groups;
+    for (t = 0; t < 2; t++) {
+        for (i = 0; tables[t][i] != NULL; i++) {
+            if (ssl_pqc_group_accepted(tables[t][i])) {
+                lua_pushstring(L, tables[t][i]);
                 lua_rawseti(L, -2, idx++);
             }
         }
@@ -499,17 +523,27 @@ openssl_ssl_ctx_get_pqc_groups(lua_State *L)
 /* ========================================================================
  * openssl_ssl_ctx_is_pqc_available - Check if PQC is available
  *
- * Returns a boolean indicating whether PQC algorithms are available
- * in the current OpenSSL provider configuration.
+ * With no argument: is any PQC signature algorithm or group usable here.
+ * With a name: is that one name usable, as a TLS group or as a TLS signature
+ * algorithm.
+ *
+ * Registered twice: as ssl.is_pqc_available(name) and as the ctx method
+ * ctx:is_pqc_available(name).  The ctx takes no part in the answer (provider
+ * configuration decides that), but the method form puts the object at stack
+ * index 1, so the name has to be looked for at index 2 when the first argument
+ * is an ssl.ctx -- reading index 1 unconditionally made the method form
+ * answer the *general* question and silently ignore its argument
+ * (ROADMAP R-11).
  *
  * Usage from Lua:
  *   if ctx:is_pqc_available() then ... end
- *   -- or as module-level function:
- *   if ssl.is_pqc_available() then ... end
+ *   if ctx:is_pqc_available("ML-DSA-44") then ... end
+ *   if ssl.is_pqc_available("MLKEM768") then ... end
  *
  * @function is_pqc_available
- * @tparam[opt] string alg_name Optional specific algorithm to check
- * @treturn boolean true if PQC algorithms are available
+ * @tparam[opt] string alg_name specific TLS group or sigalg name to check
+ * @treturn boolean true when the algorithm (or, without argument, any PQC
+ *                  algorithm) is usable in TLS
  * @usage
  *   local ssl = require('openssl').ssl
  *   if ssl.is_pqc_available() then
@@ -522,32 +556,38 @@ openssl_ssl_ctx_get_pqc_groups(lua_State *L)
 static int
 openssl_ssl_ctx_is_pqc_available(lua_State *L)
 {
-    const char *alg = lua_tostring(L, 1);
+    const char *alg = NULL;
+
+    /* Method form: ctx:is_pqc_available(name) -> the object sits at index 1. */
+    if (openssl_getclass(L, "openssl.ssl_ctx", 1) != NULL) {
+        if (lua_gettop(L) >= 2)
+            alg = lua_tostring(L, 2);
+    } else {
+        alg = lua_tostring(L, 1);
+    }
 
     if (alg) {
-        /* Check specific algorithm */
-        lua_pushboolean(L, pqc_algorithm_available(alg));
+        /* A name is usable when TLS takes it as a group or as a sigalg. */
+        lua_pushboolean(L, ssl_pqc_group_accepted(alg) ||
+                             ssl_pqc_sigalg_accepted(alg));
         return 1;
     }
 
-    /* Check if any PQC signature algorithm is available */
+    /* No name: is anything PQC usable here? */
     {
-        int i;
-        for (i = 0; pqc_sig_algs[i] != NULL; i++) {
-            if (pqc_algorithm_available(pqc_sig_algs[i])) {
-                lua_pushboolean(L, 1);
-                return 1;
-            }
-        }
-    }
+        const char **tables[3];
+        int t, i;
 
-    /* Check if any PQC KEM group is available */
-    {
-        int i;
-        for (i = 0; pqc_kem_groups[i] != NULL; i++) {
-            if (pqc_algorithm_available(pqc_kem_groups[i])) {
-                lua_pushboolean(L, 1);
-                return 1;
+        tables[0] = pqc_sig_algs;
+        tables[1] = pqc_kem_groups;
+        tables[2] = pqc_hybrid_groups;
+        for (t = 0; t < 3; t++) {
+            for (i = 0; tables[t][i] != NULL; i++) {
+                if (t == 0 ? ssl_pqc_sigalg_accepted(tables[t][i])
+                           : ssl_pqc_group_accepted(tables[t][i])) {
+                    lua_pushboolean(L, 1);
+                    return 1;
+                }
             }
         }
     }
@@ -559,13 +599,15 @@ openssl_ssl_ctx_is_pqc_available(lua_State *L)
 /* ========================================================================
  * openssl_ssl_ctx_list_pqc_algorithms - List available PQC algorithms
  *
- * Returns a table of all available PQC algorithms detected in the
- * current OpenSSL provider configuration.
+ * Returns the PQC algorithms the TLS layer of this build accepts: the
+ * signature algorithm names and the group names, pure and hybrid together.
+ * Every name reported here is one that set_pqc_sigalgs() / set_pqc_groups()
+ * will accept -- both sides go through the same probe.
  *
  * Usage from Lua:
  *   local algs = ssl.list_pqc_algorithms()
  *   -- algs.sigalgs = { "ML-DSA-44", "ML-DSA-65", ... }
- *   -- algs.groups  = { "ML-KEM-768", "X25519+ML-KEM-768", ... }
+ *   -- algs.groups  = { "MLKEM768", "X25519MLKEM768", ... }
  *
  * @function list_pqc_algorithms
  * @treturn table Table with 'sigalgs' and 'groups' arrays
@@ -582,28 +624,32 @@ openssl_ssl_ctx_is_pqc_available(lua_State *L)
 static int
 openssl_ssl_ctx_list_pqc_algorithms(lua_State *L)
 {
+    const char **tables[2];
+    int t, i, idx;
+
     lua_newtable(L);
 
     /* Signature algorithms */
     lua_newtable(L);
-    {
-        int i, idx = 1;
-        for (i = 0; pqc_sig_algs[i] != NULL; i++) {
-            if (pqc_algorithm_available(pqc_sig_algs[i])) {
-                lua_pushstring(L, pqc_sig_algs[i]);
-                lua_rawseti(L, -2, idx++);
-            }
+    idx = 1;
+    for (i = 0; pqc_sig_algs[i] != NULL; i++) {
+        if (ssl_pqc_sigalg_accepted(pqc_sig_algs[i])) {
+            lua_pushstring(L, pqc_sig_algs[i]);
+            lua_rawseti(L, -2, idx++);
         }
     }
     lua_setfield(L, -2, "sigalgs");
 
-    /* KEM groups */
+    /* KEM groups: pure first, then the hybrids (same order as
+     * available_pqc_groups()). */
     lua_newtable(L);
-    {
-        int i, idx = 1;
-        for (i = 0; pqc_kem_groups[i] != NULL; i++) {
-            if (pqc_algorithm_available(pqc_kem_groups[i])) {
-                lua_pushstring(L, pqc_kem_groups[i]);
+    tables[0] = pqc_kem_groups;
+    tables[1] = pqc_hybrid_groups;
+    idx = 1;
+    for (t = 0; t < 2; t++) {
+        for (i = 0; tables[t][i] != NULL; i++) {
+            if (ssl_pqc_group_accepted(tables[t][i])) {
+                lua_pushstring(L, tables[t][i]);
                 lua_rawseti(L, -2, idx++);
             }
         }
@@ -655,12 +701,16 @@ static luaL_Reg pqc_ssl_ctx_methods[] = {
     { "set_pqc_sigalgs",        openssl_ssl_ctx_set_pqc_sigalgs        },
     { "set_pqc_groups",         openssl_ssl_ctx_set_pqc_groups         },
     { "set_pqc_hybrid_groups",  openssl_ssl_ctx_set_pqc_hybrid_groups  },
-    { "get_pqc_sigalgs",        openssl_ssl_ctx_get_pqc_sigalgs        },
-    { "get_pqc_groups",         openssl_ssl_ctx_get_pqc_groups         },
+    { "available_pqc_sigalgs",  openssl_ssl_ctx_available_pqc_sigalgs  },
+    { "available_pqc_groups",   openssl_ssl_ctx_available_pqc_groups   },
+    /* Old names of the two above.  They were never documented as returning
+     * the configured list for longer than one commit, but they were callable,
+     * so they keep working and point at the same function. */
+    { "get_pqc_sigalgs",        openssl_ssl_ctx_available_pqc_sigalgs  },
+    { "get_pqc_groups",         openssl_ssl_ctx_available_pqc_groups   },
     { "is_pqc_available",       openssl_ssl_ctx_is_pqc_available       },
     { NULL,                     NULL                                   },
 };
-
 /* Called from ssl.c to register PQC methods into ssl.ctx.
  *
  * We need to get the ssl.ctx metatable and add methods to it.

@@ -1,264 +1,220 @@
 /***
  * pkey KEM (Key Encapsulation Mechanism) module
  *
- * Provides encapsulate/decapsulate operations for KEM algorithms
- * such as ML-KEM (Kyber, FIPS 203) and other post-quantum KEMs.
+ * Provides encapsulate/decapsulate operations for KEM algorithms such as
+ * ML-KEM (Kyber, FIPS 203), RSA-KEM and the KEMs an OQS provider adds.
  *
- * KEM operations use OpenSSL's EVP_PKEY_encrypt/EVP_PKEY_decrypt
- * with the appropriate key types. For ML-KEM keys:
- *   - encapsulate(public_key) -> ciphertext, shared_secret
- *   - decapsulate(private_key, ciphertext) -> shared_secret
+ * The operations go through EVP_PKEY_encapsulate() / EVP_PKEY_decapsulate(),
+ * added in OpenSSL 3.0.  They are a pair of their own: EVP_PKEY_encrypt() /
+ * EVP_PKEY_decrypt() exist for asymmetric ciphers (RSA, SM2) and answer
+ * "operation not supported for this keytype" when handed a KEM key.
+ *
+ * Presence of the API is decided by LUAOPENSSL_HAVE_EVP_KEM in private.h; on a
+ * build without it (LibreSSL, OpenSSL < 3.0) the functions stay callable and
+ * report that, so a caller does not have to know which OpenSSL it sits on.
  *
  * @module pkey.kem
  */
 #include "pkey.h"
 
-/* Suppress deprecation warnings */
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#endif
-
-/* ========================================================================
- * Helper: check if a key type is a KEM algorithm
- *
- * KEM algorithms include ML-KEM (Kyber) variants.
- * Returns 1 if the key is a KEM type, 0 otherwise.
- * ======================================================================== */
-
-/**
- * Check if a key is a KEM (Key Encapsulation Mechanism) type.
- * @local
- * @tparam evp_pkey pkey the key to check
- * @treturn boolean true if the key is a KEM type
- */
+/* Push the "not in this build" answer.  Same shape as a failed operation,
+ * (nil, message), so `local ct, err = pkey.encapsulate(k)` works everywhere. */
 static int
-is_kem_key(EVP_PKEY *pkey)
+push_kem_unavailable(lua_State *L, const char *operation)
 {
-  int pkey_id = EVP_PKEY_id(pkey);
-
-  /* Old OQS provider names */
-#ifdef EVP_PKEY_KYBER
-  if (pkey_id == EVP_PKEY_KYBER) return 1;
-#endif
-#ifdef EVP_PKEY_KYBER512
-  if (pkey_id == EVP_PKEY_KYBER512) return 1;
-#endif
-#ifdef EVP_PKEY_KYBER768
-  if (pkey_id == EVP_PKEY_KYBER768) return 1;
-#endif
-#ifdef EVP_PKEY_KYBER1024
-  if (pkey_id == EVP_PKEY_KYBER1024) return 1;
-#endif
-
-  /* Standardized NIST names (OpenSSL 3.5+) */
-#ifdef EVP_PKEY_ML_KEM_512
-  if (pkey_id == EVP_PKEY_ML_KEM_512) return 1;
-#endif
-#ifdef EVP_PKEY_ML_KEM_768
-  if (pkey_id == EVP_PKEY_ML_KEM_768) return 1;
-#endif
-#ifdef EVP_PKEY_ML_KEM_1024
-  if (pkey_id == EVP_PKEY_ML_KEM_1024) return 1;
-#endif
-
-  /* Fallback: keymgmt-based keys with id == -1 might be KEM */
-  if (pkey_id == -1) {
-    /* Try to detect via algorithm ID parameter */
-#if defined(OSSL_PKEY_PARAM_ALGORITHM_ID)
-    char alg_name[256];
-    size_t alg_len = sizeof(alg_name);
-    if (EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_ALGORITHM_ID,
-                                        alg_name, sizeof(alg_name), &alg_len)) {
-      /* Check for KEM-related algorithm names */
-      if (strstr(alg_name, "KEM") || strstr(alg_name, "KYBER") || strstr(alg_name, "ML-KEM"))
-        return 1;
-    }
-#endif
-  }
-
-  return 0;
+  lua_pushnil(L);
+  lua_pushfstring(L, "EVP_PKEY_%s is not available in this OpenSSL build "
+                     "(needs OpenSSL 3.0 or newer)", operation);
+  return 2;
 }
 
-/* ========================================================================
- * openssl_encapsulate - perform key encapsulation
- *
- * Given a public KEM key, generate an ephemeral symmetric key and
- * encapsulate it, producing a ciphertext and shared secret.
- *
- * Usage from Lua:
- *   local ct, ss = pkey.encapsulate(pub_key)
- *   -- or as method:
- *   local ct, ss = pub_key:encapsulate()
- *
+
+/* A failed KEM operation does not always leave anything in the error queue:
+ * ML-KEM answers a ciphertext of the wrong length with a bare 0.  Reporting
+ * ERR_get_error() == 0 to the caller would give it "UNKNOWN ERROR" and no
+ * code, so fall back to a message that names the operation. */
+static int
+push_kem_failure(lua_State *L, int ret, const char *fallback)
+{
+  if (ERR_peek_error() != 0)
+    return openssl_pushresult(L, ret);
+
+  lua_pushnil(L);
+  lua_pushstring(L, fallback);
+  lua_pushnil(L);            /* kept so the arity stays (nil, msg, code) */
+  return 3;
+}
+/***
+Encapsulate a shared secret to a public KEM key.
+
+Generates an ephemeral secret, encapsulates it to the public key and returns
+both halves: the ciphertext (the "wrapped key" to send) and the shared secret
+(which never leaves the caller).  The matching private key turns the ciphertext
+back into the same shared secret with @{decapsulate}.
+
+The buffer sizes are negotiated with OpenSSL (a query pass with NULL outputs)
+rather than guessed, so this works for any KEM algorithm rather than only for
+ML-KEM's fixed sizes.
+
  * @function encapsulate
- * @tparam openssl.evp_pkey pkey public KEM key (ML-KEM/Kyber)
- * @treturn string ciphertext the encapsulated key
- * @treturn string shared_secret the derived shared secret
- * @treturn[3] nil
+ * @tparam openssl.evp_pkey pkey public KEM key
+ * @treturn string ciphertext the encapsulated key, e.g. 1088 bytes for ML-KEM-768
+ * @treturn string shared_secret the derived shared secret, 32 bytes for ML-KEM
+ * @treturn[3] nil the operation failed
  * @treturn[3] string error message
- * @see openssl/evp.h:EVP_PKEY_encrypt
+ * @treturn[3] number OpenSSL error code
+ * @see openssl/evp.h:EVP_PKEY_encapsulate
+ * @see openssl/evp.h:EVP_PKEY_encapsulate_init
  * @usage
  * local key = pkey.new("ML-KEM-768")
  * local pub = pkey.get_public(key)
  * local ct, ss = pkey.encapsulate(pub)
- * -- ss can now be used as a symmetric key
- * ======================================================================== */
+ * assert(ct and #ss == 32)
+ * local ss2 = pkey.decapsulate(key, ct)
+ * assert(ss == ss2)
+ */
 int
 openssl_encapsulate(lua_State *L)
 {
-  EVP_PKEY     *pkey = CHECK_OBJECT(1, EVP_PKEY, "openssl.evp_pkey");
-  EVP_PKEY_CTX *ctx = NULL;
-  int           ret = 0;
-  size_t        ct_len = 0;
+#ifndef LUAOPENSSL_HAVE_EVP_KEM
+  CHECK_OBJECT(1, EVP_PKEY, "openssl.evp_pkey");
+  return push_kem_unavailable(L, "encapsulate");
+#else
+  EVP_PKEY      *pkey = CHECK_OBJECT(1, EVP_PKEY, "openssl.evp_pkey");
+  EVP_PKEY_CTX  *ctx = NULL;
   unsigned char *ct = NULL;
   unsigned char *ss = NULL;
+  size_t         ct_len = 0;
+  size_t         ss_len = 0;
+  int            ret = 0;
 
-  /* Verify this is a public key suitable for encapsulation */
+  /* A private key also carries its public half, so OpenSSL would happily
+   * encapsulate to it and hide a mistake the caller should see: the returned
+   * shared secret would be known to whoever holds the private key. */
   if (openssl_pkey_is_private(pkey)) {
-    return openssl_pushresult(L, 0);
+    lua_pushnil(L);
+    lua_pushstring(L, "encapsulate needs a public key (see pkey.get_public)");
+    return 2;
   }
+
+  /* The error queue still holds whatever unrelated call failed last (a provider
+   * probe at load time, a failed key load).  Without clearing it, the failure
+   * below would report that stale message instead of its own -- which is how
+   * a broken encapsulation used to be reported as "could not load the shared
+   * library". */
+  ERR_clear_error();
 
   ctx = EVP_PKEY_CTX_new(pkey, NULL);
   if (ctx == NULL)
-    return openssl_pushresult(L, 0);
-
-  /* Initialize encapsulation operation.
-   * KEM encapsulation uses EVP_PKEY_encrypt_init which, for KEM keys,
-   * sets up the encapsulation operation. */
-  ret = EVP_PKEY_encrypt_init(ctx);
-  if (ret != 1)
     goto err;
 
-  /* Get output sizes */
-  ret = EVP_PKEY_encrypt(ctx, NULL, &ct_len, NULL, 0);
-  if (ret != 1)
+  ret = EVP_PKEY_encapsulate_init(ctx, NULL);
+  if (ret <= 0)
     goto err;
 
-  /* For KEM, the "plaintext" input size gives us the shared secret length.
-   * We pass NULL/0 to query sizes, then allocate and perform. */
-  {
-    /* Allocate buffers */
-    ct = OPENSSL_malloc(ct_len ? ct_len : 1);
-    if (ct == NULL) {
-      ret = 0;
-      goto err;
-    }
+  /* First pass with NULL outputs: OpenSSL writes the lengths it wants. */
+  ret = EVP_PKEY_encapsulate(ctx, NULL, &ct_len, NULL, &ss_len);
+  if (ret <= 0)
+    goto err;
 
-    /* Perform encapsulation.
-     * For KEM algorithms, EVP_PKEY_encrypt with NULL input data
-     * generates an ephemeral key and returns both ciphertext and
-     * shared secret via the output buffer. */
-    ret = EVP_PKEY_encrypt(ctx, ct, &ct_len, NULL, 0);
-    if (ret != 1)
-      goto err;
-
-    /* The shared secret is typically derived internally.
-     * For ML-KEM, the shared secret is part of the encapsulation output.
-     * We need to get it via the OSSL_PKEY_PARAM mechanism. */
-#if defined(OSSL_PKEY_PARAM_ENCRYPTED_LEN)
-    {
-      /* Try to get shared secret via parameter API (OpenSSL 3.x KEM) */
-      unsigned char ss_buf[64];
-      size_t ss_buf_len = sizeof(ss_buf);
-      if (EVP_PKEY_CTX_get_octet_string_param(ctx, OSSL_PKEY_PARAM_PUB_KEY,
-                                               ss_buf, ss_buf_len, &ss_buf_len)) {
-        /* Got shared secret from parameter */
-        lua_pushlstring(L, (const char *)ct, ct_len);
-        lua_pushlstring(L, (const char *)ss_buf, ss_buf_len);
-        OPENSSL_free(ct);
-        EVP_PKEY_CTX_free(ctx);
-        return 2;
-      }
-    }
-#endif
-
-    /* Fallback: for OQS provider and older implementations,
-     * the shared secret may be embedded in the ciphertext or
-     * we derive it from the encapsulation output.
-     * For now, return ciphertext only and let the caller handle it. */
-    lua_pushlstring(L, (const char *)ct, ct_len);
-    /* Push an empty shared secret as placeholder - real KEM
-     * implementations should provide the shared secret via params */
-    lua_pushlstring(L, "", 0);
-    OPENSSL_free(ct);
-    EVP_PKEY_CTX_free(ctx);
-    return 2;
+  ct = OPENSSL_malloc(ct_len);
+  ss = OPENSSL_malloc(ss_len);
+  if (ct == NULL || ss == NULL) {
+    ret = 0;
+    goto err;
   }
+
+  /* Second pass: the real thing.  Both lengths are in/out parameters, so they
+   * must still hold the sizes learned above. */
+  ret = EVP_PKEY_encapsulate(ctx, ct, &ct_len, ss, &ss_len);
+  if (ret <= 0)
+    goto err;
+
+  lua_pushlstring(L, (const char *)ct, ct_len);
+  lua_pushlstring(L, (const char *)ss, ss_len);
+  OPENSSL_free(ct);
+  OPENSSL_free(ss);
+  EVP_PKEY_CTX_free(ctx);
+  return 2;
 
 err:
   OPENSSL_free(ct);
   OPENSSL_free(ss);
   EVP_PKEY_CTX_free(ctx);
-  return openssl_pushresult(L, ret);
+  return push_kem_failure(L, ret, "encapsulate failed (OpenSSL reported no detail)");
+#endif
 }
 
-/* ========================================================================
- * openssl_decapsulate - perform key decapsulation
- *
- * Given a private KEM key and a ciphertext, recover the shared secret.
- *
- * Usage from Lua:
- *   local ss = pkey.decapsulate(priv_key, ciphertext)
- *   -- or as method:
- *   local ss = priv_key:decapsulate(ciphertext)
- *
+/***
+Decapsulate a shared secret with a private KEM key.
+
+Turns a ciphertext produced by @{encapsulate} back into the shared secret.  A
+ciphertext of the wrong length fails; a corrupted ciphertext of the right length
+is handled the way ML-KEM defines (implicit rejection): the call succeeds and
+returns a different, unrelated secret, so a mismatch shows up when the secret is
+used, not here.
+
  * @function decapsulate
- * @tparam openssl.evp_pkey pkey private KEM key (ML-KEM/Kyber)
+ * @tparam openssl.evp_pkey pkey private KEM key
  * @tparam string ciphertext the encapsulated key from encapsulate()
  * @treturn string shared_secret the derived shared secret
- * @treturn[2] nil
+ * @treturn[2] nil the operation failed
  * @treturn[2] string error message
- * @see openssl/evp.h:EVP_PKEY_decrypt
+ * @treturn[2] number OpenSSL error code
+ * @see openssl/evp.h:EVP_PKEY_decapsulate
+ * @see openssl/evp.h:EVP_PKEY_decapsulate_init
  * @usage
  * local key = pkey.new("ML-KEM-768")
  * local pub = pkey.get_public(key)
  * local ct, ss1 = pkey.encapsulate(pub)
  * local ss2 = pkey.decapsulate(key, ct)
  * assert(ss1 == ss2)
- * ======================================================================== */
+ */
 int
 openssl_decapsulate(lua_State *L)
 {
-  EVP_PKEY     *pkey = CHECK_OBJECT(1, EVP_PKEY, "openssl.evp_pkey");
-  size_t        ct_len = 0;
-  const char   *ct = luaL_checklstring(L, 2, &ct_len);
-  EVP_PKEY_CTX *ctx = NULL;
-  int           ret = 0;
-  size_t        ss_len = 0;
+#ifndef LUAOPENSSL_HAVE_EVP_KEM
+  CHECK_OBJECT(1, EVP_PKEY, "openssl.evp_pkey");
+  luaL_checklstring(L, 2, NULL);
+  return push_kem_unavailable(L, "decapsulate");
+#else
+  EVP_PKEY      *pkey = CHECK_OBJECT(1, EVP_PKEY, "openssl.evp_pkey");
+  size_t         ct_len = 0;
+  const char    *ct = luaL_checklstring(L, 2, &ct_len);
+  EVP_PKEY_CTX  *ctx = NULL;
   unsigned char *ss = NULL;
+  size_t         ss_len = 0;
+  int            ret = 0;
 
-  /* Verify this is a private key */
   if (!openssl_pkey_is_private(pkey)) {
-    return openssl_pushresult(L, 0);
+    lua_pushnil(L);
+    lua_pushstring(L, "decapsulate needs a private key");
+    return 2;
   }
+
+  ERR_clear_error();
 
   ctx = EVP_PKEY_CTX_new(pkey, NULL);
   if (ctx == NULL)
-    return openssl_pushresult(L, 0);
-
-  /* Initialize decapsulation operation.
-   * KEM decapsulation uses EVP_PKEY_decrypt_init which, for KEM keys,
-   * sets up the decapsulation operation. */
-  ret = EVP_PKEY_decrypt_init(ctx);
-  if (ret != 1)
     goto err;
 
-  /* Get output size for shared secret */
-  ret = EVP_PKEY_decrypt(ctx, NULL, &ss_len, (const unsigned char *)ct, ct_len);
-  if (ret != 1)
+  ret = EVP_PKEY_decapsulate_init(ctx, NULL);
+  if (ret <= 0)
     goto err;
 
-  /* Allocate buffer for shared secret */
-  ss = OPENSSL_malloc(ss_len ? ss_len : 1);
+  /* Same two passes as in encapsulate: ask for the length, then fill. */
+  ret = EVP_PKEY_decapsulate(ctx, NULL, &ss_len, (const unsigned char *)ct, ct_len);
+  if (ret <= 0)
+    goto err;
+
+  ss = OPENSSL_malloc(ss_len);
   if (ss == NULL) {
     ret = 0;
     goto err;
   }
 
-  /* Perform decapsulation */
-  ret = EVP_PKEY_decrypt(ctx, ss, &ss_len, (const unsigned char *)ct, ct_len);
-  if (ret != 1)
+  ret = EVP_PKEY_decapsulate(ctx, ss, &ss_len, (const unsigned char *)ct, ct_len);
+  if (ret <= 0)
     goto err;
 
   lua_pushlstring(L, (const char *)ss, ss_len);
@@ -269,9 +225,8 @@ openssl_decapsulate(lua_State *L)
 err:
   OPENSSL_free(ss);
   EVP_PKEY_CTX_free(ctx);
-  return openssl_pushresult(L, ret);
-}
-
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
+  return push_kem_failure(L, ret,
+                          "decapsulate failed (OpenSSL reported no detail; "
+                          "is the ciphertext the right length?)");
 #endif
+}

@@ -205,6 +205,70 @@ int ossl_rt_matches_build(void);
 #define LUAOPENSSL_HAVE_RC2_CTRL
 #endif
 
+/* EVP_PKEY_encapsulate() / EVP_PKEY_decapsulate() (KEM, OpenSSL 3.0+).
+ * Probed through the operation mask constants that were added together with
+ * the API, not through OPENSSL_VERSION_NUMBER: the header decides, so a
+ * rebuild against headers that dropped or renamed the API needs no change
+ * here.  LibreSSL has no KEM API at all and defines neither constant.
+ * src/pkey/kem.c compiles behind this and reports "not available in this
+ * build" when the macro is absent. */
+#if defined(EVP_PKEY_OP_ENCAPSULATE) && defined(EVP_PKEY_OP_DECAPSULATE)
+#define LUAOPENSSL_HAVE_EVP_KEM 1
+#endif
+
+/* FIPS mode.
+ * Below 3.0 the process-wide switch is FIPS_mode() / FIPS_mode_set().  OpenSSL
+ * 3.0 removed both and expects the caller to select the fips property through
+ * the default property query instead (EVP_default_properties_*).  LibreSSL has
+ * no FIPS mode at all.  ossl_fips_mode_get() / ossl_fips_mode_set() in
+ * compat.c present one interface to openssl.c, which therefore contains no
+ * conditional compilation.  There is no header macro naming the 3.x API, so
+ * the version number decides here -- the one place where that is allowed. */
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L && !defined(LIBRESSL_VERSION_NUMBER)
+#define LUAOPENSSL_HAVE_EVP_FIPS_PROPERTY 1
+#endif
+
+/* 1 when FIPS mode is on, 0 when it is off. */
+int ossl_fips_mode_get(void);
+
+/* Turn FIPS mode on (on != 0) or off.  Returns 1 on success, 0 on failure with
+ * the reason in the OpenSSL error queue, -1 when this OpenSSL build has no
+ * FIPS mode to toggle. */
+int ossl_fips_mode_set(int on);
+
+/* EdDSA / XEC keys (ED25519, ED448, X25519, X448) below OpenSSL 3.0.
+ *
+ * OpenSSL 1.1.1 added these key types together with
+ * EVP_PKEY_get_raw_private_key(), which is the only way before 3.0 to ask
+ * whether such a key carries a private part: the EVP_PKEY_get0_RSA/DSA/DH/EC
+ * family that openssl_pkey_is_private() uses has no case for them.  Because
+ * that function answered 0 for a freshly generated ED25519 key, pkey:export()
+ * on 1.1.x wrote the *public* key for an EdDSA/XEC private key (ROADMAP R-14).
+ *
+ * LibreSSL ships no EdDSA key types at all, and 1.0.x predates both the key
+ * types and the function, so neither defines this. */
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L && OPENSSL_VERSION_NUMBER < 0x30000000L && \
+    !defined(LIBRESSL_VERSION_NUMBER)
+#define LUAOPENSSL_HAVE_RAWPKEY 1
+#endif
+
+/* ChaCha20-Poly1305 reached through its constructor function.
+ *
+ * OpenSSL 3.0 registers "ChaCha20-Poly1305" in the EVP name table, so
+ * EVP_get_cipherbyname()/cipher.get() find it.  1.1.1 ships the cipher --
+ * EVP_chacha20_poly1305() -- but never registers it under any name, and its
+ * NID table maps NID_chacha20_poly1305 to nothing, so the only way to get the
+ * EVP_CIPHER there is the function itself.  Without this fallback
+ * cipher.get("chacha20-poly1305") raises on 1.1.x and the whole AEAD code path
+ * is unreachable from Lua.  opt_cipher() in misc.c uses it for that one name.
+ * 1.0.x and LibreSSL need nothing here: 1.0.x has no AEAD ChaCha20, and
+ * LibreSSL resolves the name through EVP_get_cipherbyname() as usual. */
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L && OPENSSL_VERSION_NUMBER < 0x30000000L && \
+    !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_NO_CHACHA) &&            \
+    !defined(OPENSSL_NO_POLY1305)
+#define LUAOPENSSL_HAVE_CHACHA20_POLY1305_FUNC 1
+#endif
+
 #define PUSH_BN(x)                                      \
   *(void **)(lua_newuserdata(L, sizeof(void *))) = (x); \
   luaL_getmetatable(L,"openssl.bn");                    \

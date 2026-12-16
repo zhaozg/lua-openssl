@@ -14,8 +14,13 @@ openssl.rand_load()
 print("VERSION:", openssl.version())
 assert(openssl.rand_status())
 
-if not (helper.openssl3 or helper.libressl) then
-  assert(openssl.FIPS_mode() == false)
+-- FIPS mode now has the same contract on every version (ROADMAP R-03): the
+-- query returns exactly one boolean, and switching off works.  It used to be
+-- skipped on 3.x because the query returned no values there at all.
+-- testFIPSMode in 0.misc.lua does the full check, including the switch on.
+assert(select("#", openssl.FIPS_mode()) == 1)
+assert(openssl.FIPS_mode() == false)
+if not helper.libressl then
   assert(openssl.FIPS_mode(false))
   assert(openssl.FIPS_mode() == false)
 end

@@ -1,13 +1,17 @@
 local lu = require("luaunit")
 local openssl = require("openssl")
+local helper = require("helper")
 
 TestParam = {}
 
 function TestParam:setUp()
-  -- Skip tests if not OpenSSL 3.0+
+  -- Skip tests if not OpenSSL 3.0+.
+  -- LibreSSL reports a version number above 3.0 (4.3 reads as 0x40003000) but
+  -- has no OSSL_PARAM API at all, so the version test alone would run these
+  -- cases against a module that does not exist.
   local _, _, version = openssl.version(true)
-  if version < 0x30000000 then
-    lu.skip("OpenSSL 3.0+ required for OSSL_PARAM tests")
+  if version < 0x30000000 or helper.libressl then
+    lu.skip("OpenSSL 3.0+ required for OSSL_PARAM tests (LibreSSL has no OSSL_PARAM)")
   end
 end
 

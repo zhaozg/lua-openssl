@@ -138,6 +138,8 @@ openssl_kdf_derive(lua_State *L)
 #if (OPENSSL_VERSION_NUMBER >= 0x30000000L)
   EVP_KDF      *kdf = get_kdf(L, 1);
   OSSL_PARAM   *params = openssl_toparams(L, 2);
+  if (params == NULL)
+    return 2; /* openssl_toparams pushed nil and the message */
   unsigned char key[64] = { 0 };
   size_t        sz = luaL_optinteger(L, 3, 16);
   luaL_argcheck(L, sz <= sizeof(key), 3, "out of support range, limited to 64");
@@ -228,6 +230,8 @@ openssl_kdf_ctx_derive(lua_State *L)
 {
   EVP_KDF_CTX  *c = CHECK_OBJECT(1, EVP_KDF_CTX, "openssl.kdf_ctx");
   OSSL_PARAM   *params = openssl_toparams(L, 2);
+  if (params == NULL)
+    return 2; /* openssl_toparams pushed nil and the message */
   unsigned char key[64] = { 0 };
   size_t        sz = luaL_optinteger(L, 3, 16);
   luaL_argcheck(L, sz <= sizeof(key), 3, "out of support range, limited to 64");
@@ -314,6 +318,8 @@ openssl_kdf_ctx_get_params(lua_State *L)
 {
   EVP_KDF_CTX *ctx = CHECK_OBJECT(1, EVP_KDF_CTX, "openssl.kdf_ctx");
   OSSL_PARAM  *params = openssl_toparams(L, 2);
+  if (params == NULL)
+    return 2; /* openssl_toparams pushed nil and the message */
   int          ret = EVP_KDF_CTX_get_params(ctx, params);
   if (ret == 1)
     ret = openssl_pushparams(L, params);
@@ -337,6 +343,8 @@ openssl_kdf_ctx_set_params(lua_State *L)
 {
   EVP_KDF_CTX *ctx = CHECK_OBJECT(1, EVP_KDF_CTX, "openssl.kdf_ctx");
   OSSL_PARAM  *params = openssl_toparams(L, 2);
+  if (params == NULL)
+    return 2; /* openssl_toparams pushed nil and the message */
   int          ret = EVP_KDF_CTX_set_params(ctx, params);
   OPENSSL_free(params);
   return openssl_pushresult(L, ret);
@@ -538,6 +546,8 @@ openssl_kdf_get_params(lua_State *L)
 {
   EVP_KDF    *kdf = CHECK_OBJECT(1, EVP_KDF, "openssl.kdf");
   OSSL_PARAM *params = openssl_toparams(L, 2);
+  if (params == NULL)
+    return 2; /* openssl_toparams pushed nil and the message */
   int         ret = EVP_KDF_get_params(kdf, params);
   if (ret == 1)
     ret = openssl_pushparams(L, params);

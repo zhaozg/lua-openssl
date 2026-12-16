@@ -487,34 +487,51 @@ static int openssl_random_bytes(lua_State *L)
 }
 
 /***
-set FIPS mode
-@function FIPS_mode
-@tparam boolean fips true enable FIPS mode, false disable it.
-@treturn boolean success
-*/
+get or set FIPS mode.
 
-/***
-get FIPS mode
+With no argument this is a query and always returns one boolean: `true` when FIPS
+mode is on, `false` when it is off.
+
+With an argument it switches FIPS mode on or off and returns `true`, or `nil`
+plus an error message when the switch failed.
+
+On OpenSSL 3.x there is no process-wide FIPS switch any more.  The query reports
+whether the default property query carries `fips=yes`, and the setter adds or
+removes that property, so a later operation gets served by the fips provider
+(or fails because no provider can satisfy the query).  LibreSSL has no FIPS
+mode at all: the query returns `false`, the setter returns
+`nil, "FIPS mode is not supported by this OpenSSL build"`.
 @function FIPS_mode
-@treturn boolean return true when FIPS mode enabled, false when FIPS mode disabled.
+@tparam[opt] boolean fips true enable FIPS mode, false disable it; omit to query
+@treturn boolean FIPS mode is on (query) or the switch succeeded (set)
+@treturn[2] nil the switch failed
+@treturn[2] string error message
+@see openssl/evp.h:EVP_default_properties_is_fips_enabled
+@see openssl/crypto.h:FIPS_mode
+@usage
+local on = openssl.FIPS_mode()       -- query, always one boolean
+assert(openssl.FIPS_mode(true))      -- switch on, true or nil + error
 */
 static int
 openssl_fips_mode(lua_State *L)
 {
+  int on  = 0;
   int ret = 0;
-#if !defined(LIBRESSL_VERSION_NUMBER) && (OPENSSL_VERSION_NUMBER < 0x30000000L)
-  int on = 0;
-  if (lua_isnone(L, 1)) {
-    lua_pushboolean(L, FIPS_mode());
-    ret = 1;
-  } else {
-    on = auxiliar_checkboolean(L, 1);
-    ret = FIPS_mode_set(on);
-    ret = openssl_pushresult(L, ret);
-  }
-#endif
 
-  return ret;
+  if (lua_isnone(L, 1)) {
+    lua_pushboolean(L, ossl_fips_mode_get());
+    return 1;
+  }
+
+  on  = auxiliar_checkboolean(L, 1);
+  ret = ossl_fips_mode_set(on);
+  if (ret < 0) {
+    lua_pushnil(L);
+    lua_pushstring(L, "FIPS mode is not supported by this OpenSSL build");
+    return 2;
+  }
+
+  return openssl_pushresult(L, ret);
 }
 
 #ifndef OPENSSL_NO_CRYPTO_MDEBUG

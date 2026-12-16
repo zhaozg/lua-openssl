@@ -3,6 +3,21 @@ local openssl = require("openssl")
 local cipher = openssl.cipher
 local helper = require("helper")
 
+-- cipher.get() raises on an unknown name rather than returning nil, so the
+-- lookup is wrapped: a build with no AEAD ChaCha20 (1.0.2) skips the case
+-- instead of failing it.  Two spellings because the OBJ database has both the
+-- long ("chacha20-poly1305") and the short ("ChaCha20-Poly1305") name.
+-- 1.1.x resolves the first one through the EVP_chacha20_poly1305() fallback in
+-- opt_cipher() (src/misc.c): that version ships the cipher but registers it
+-- under no name at all, and its NID table has no entry for it either.
+local function chacha20_poly1305()
+  for _, name in ipairs({ "chacha20-poly1305", "ChaCha20-Poly1305" }) do
+    local ok, c = pcall(cipher.get, name)
+    if ok and c then return c end
+  end
+  return nil
+end
+
 TestChaCha20Poly1305 = {}
 
 function TestChaCha20Poly1305:setUp()
@@ -15,9 +30,31 @@ end
 function TestChaCha20Poly1305:tearDown()
 end
 
+-- AEAD decryption has to be given the tag.  OpenSSL 4.0 turned a decrypt that
+-- reaches final() without one into an error ("tag not set"); 1.1.1 and 3.x
+-- let it through, so the comparisons below passed without anything being
+-- authenticated.  Encrypt -> read the tag -> decrypt with it is portable and
+-- is the only form in which "plaintext equals msg" means the tag verified.
+local TAG_LEN = 16
+
+local function seal(cc20, key, iv, msg)
+  local enc = assert(cc20:encrypt_new(key, iv))
+  local ct = assert(enc:update(msg))
+  ct = ct .. assert(enc:final())
+  local tag = assert(enc:ctrl(openssl.cipher.EVP_CTRL_GCM_GET_TAG, TAG_LEN))
+  return ct, tag
+end
+
+local function open_sealed(cc20, key, iv, ct, tag)
+  local dec = assert(cc20:decrypt_new(key, iv))
+  assert(dec:ctrl(openssl.cipher.EVP_CTRL_GCM_SET_TAG, tag))
+  local pt = assert(dec:update(ct))
+  return pt .. assert(dec:final())
+end
+
 -- Test ChaCha20-Poly1305 availability
 function TestChaCha20Poly1305:testAvailability()
-  local cc20 = cipher.get("chacha20-poly1305")
+  local cc20 = chacha20_poly1305()
   if not cc20 then
     lu.skip("ChaCha20-Poly1305 not supported on this platform")
   end
@@ -32,27 +69,18 @@ end
 
 -- Test basic encryption/decryption
 function TestChaCha20Poly1305:testBasicEncryptDecrypt()
-  local cc20 = cipher.get("chacha20-poly1305")
+  local cc20 = chacha20_poly1305()
   if not cc20 then
     lu.skip("ChaCha20-Poly1305 not supported on this platform")
   end
   
-  -- Encrypt
-  local enc = assert(cc20:encrypt_new(self.key, self.iv))
-  local ciphertext = assert(enc:update(self.msg))
-  ciphertext = ciphertext .. assert(enc:final())
-  
-  -- Decrypt
-  local dec = assert(cc20:decrypt_new(self.key, self.iv))
-  local plaintext = assert(dec:update(ciphertext))
-  plaintext = plaintext .. assert(dec:final())
-  
-  lu.assertEquals(plaintext, self.msg)
+  local ciphertext, tag = seal(cc20, self.key, self.iv, self.msg)
+  lu.assertEquals(open_sealed(cc20, self.key, self.iv, ciphertext, tag), self.msg)
 end
 
 -- Test encryption/decryption with AAD
 function TestChaCha20Poly1305:testWithAAD()
-  local cc20 = cipher.get("chacha20-poly1305")
+  local cc20 = chacha20_poly1305()
   if not cc20 then
     lu.skip("ChaCha20-Poly1305 not supported on this platform")
   end
@@ -101,7 +129,7 @@ end
 
 -- Test tag authentication fails with wrong tag
 function TestChaCha20Poly1305:testWrongTagFails()
-  local cc20 = cipher.get("chacha20-poly1305")
+  local cc20 = chacha20_poly1305()
   if not cc20 then
     lu.skip("ChaCha20-Poly1305 not supported on this platform")
   end
@@ -134,7 +162,7 @@ end
 
 -- Test AAD authentication fails with wrong AAD
 function TestChaCha20Poly1305:testWrongAADFails()
-  local cc20 = cipher.get("chacha20-poly1305")
+  local cc20 = chacha20_poly1305()
   if not cc20 then
     lu.skip("ChaCha20-Poly1305 not supported on this platform")
   end
@@ -167,27 +195,22 @@ end
 
 -- Test empty message
 function TestChaCha20Poly1305:testEmptyMessage()
-  local cc20 = cipher.get("chacha20-poly1305")
+  local cc20 = chacha20_poly1305()
   if not cc20 then
     lu.skip("ChaCha20-Poly1305 not supported on this platform")
   end
   
-  -- Encrypt empty message
-  local enc = assert(cc20:encrypt_new(self.key, self.iv))
-  local ciphertext = assert(enc:update(""))
-  ciphertext = ciphertext .. assert(enc:final())
-  
-  -- Decrypt
-  local dec = assert(cc20:decrypt_new(self.key, self.iv))
-  local plaintext = assert(dec:update(ciphertext))
-  plaintext = plaintext .. assert(dec:final())
-  
-  lu.assertEquals(plaintext, "")
+  -- An empty plaintext still produces a tag, and that tag is the whole of
+  -- what a receiver authenticates.
+  local ciphertext, tag = seal(cc20, self.key, self.iv, "")
+  lu.assertEquals(ciphertext, "")
+  lu.assertEquals(#tag, TAG_LEN)
+  lu.assertEquals(open_sealed(cc20, self.key, self.iv, ciphertext, tag), "")
 end
 
 -- Test large message
 function TestChaCha20Poly1305:testLargeMessage()
-  local cc20 = cipher.get("chacha20-poly1305")
+  local cc20 = chacha20_poly1305()
   if not cc20 then
     lu.skip("ChaCha20-Poly1305 not supported on this platform")
   end
@@ -195,22 +218,13 @@ function TestChaCha20Poly1305:testLargeMessage()
   -- Create 1MB message
   local large_msg = string.rep("a", 1024 * 1024)
   
-  -- Encrypt
-  local enc = assert(cc20:encrypt_new(self.key, self.iv))
-  local ciphertext = assert(enc:update(large_msg))
-  ciphertext = ciphertext .. assert(enc:final())
-  
-  -- Decrypt
-  local dec = assert(cc20:decrypt_new(self.key, self.iv))
-  local plaintext = assert(dec:update(ciphertext))
-  plaintext = plaintext .. assert(dec:final())
-  
-  lu.assertEquals(plaintext, large_msg)
+  local ciphertext, tag = seal(cc20, self.key, self.iv, large_msg)
+  lu.assertEquals(open_sealed(cc20, self.key, self.iv, ciphertext, tag), large_msg)
 end
 
 -- Test multiple updates
 function TestChaCha20Poly1305:testMultipleUpdates()
-  local cc20 = cipher.get("chacha20-poly1305")
+  local cc20 = chacha20_poly1305()
   if not cc20 then
     lu.skip("ChaCha20-Poly1305 not supported on this platform")
   end
@@ -227,18 +241,15 @@ function TestChaCha20Poly1305:testMultipleUpdates()
   local ct3 = assert(enc:update(part3))
   local ct_final = assert(enc:final())
   local ciphertext = ct1 .. ct2 .. ct3 .. ct_final
+  local tag = assert(enc:ctrl(openssl.cipher.EVP_CTRL_GCM_GET_TAG, TAG_LEN))
   
   -- Decrypt in one go
-  local dec = assert(cc20:decrypt_new(self.key, self.iv))
-  local plaintext = assert(dec:update(ciphertext))
-  plaintext = plaintext .. assert(dec:final())
-  
-  lu.assertEquals(plaintext, full_msg)
+  lu.assertEquals(open_sealed(cc20, self.key, self.iv, ciphertext, tag), full_msg)
 end
 
 -- Test different key sizes (only 256-bit supported for ChaCha20)
 function TestChaCha20Poly1305:testKeySize()
-  local cc20 = cipher.get("chacha20-poly1305")
+  local cc20 = chacha20_poly1305()
   if not cc20 then
     lu.skip("ChaCha20-Poly1305 not supported on this platform")
   end
@@ -249,7 +260,7 @@ end
 
 -- Test nonce/IV size
 function TestChaCha20Poly1305:testNonceSize()
-  local cc20 = cipher.get("chacha20-poly1305")
+  local cc20 = chacha20_poly1305()
   if not cc20 then
     lu.skip("ChaCha20-Poly1305 not supported on this platform")
   end

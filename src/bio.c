@@ -1013,18 +1013,34 @@ BIO_info_callback(BIO *bio, int cmd, const char *argp, int argi, long argl, long
 
 /***
 set callback function of bio information
+
+Only built for OpenSSL < 1.1.0 and LibreSSL < 3.5: newer OpenSSL made the
+callback field of a BIO private and dropped the setter.
+
+The callback installed is the OpenSSL tracing callback, which writes to the
+callback argument of the BIO (stderr when none is set).  The Lua function is
+type-checked and then ignored -- the assignment itself cannot fail, so the
+return value is always true.
 @function set_callback
-@tparam function callback
-@treturn boolean result true for success, and others for fail
+@tparam function callback Lua function, accepted for the API shape; the
+OpenSSL tracing callback is installed instead
+@treturn boolean always true
+@see openssl/bio.h:BIO_set_info_callback
 */
 static int openssl_bio_set_callback(lua_State *L)
 {
   BIO *bio = CHECK_OBJECT(1, BIO, "openssl.bio");
-  int  ret;
   luaL_checktype(L, 2, LUA_TFUNCTION);
 
-  ret = BIO_set_info_callback(bio, BIO_info_callback);
-  return openssl_pushresult(L, ret);
+  /* BIO_set_info_callback() is not a function: it is a macro that assigns to
+   * ((BIO *)b)->callback and whose "value" is the assigned pointer.  Storing
+   * that in an int and handing it to openssl_pushresult() made this answer
+   * nil, "unsupported method" on the only versions that compile it
+   * (< 1.1.0, old LibreSSL) -- i.e. it never once returned true.
+   * There is nothing to fail here: the assignment always succeeds. */
+  BIO_set_info_callback(bio, BIO_info_callback);
+  lua_pushboolean(L, 1);
+  return 1;
 }
 #endif
 

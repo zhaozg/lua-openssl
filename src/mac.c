@@ -106,6 +106,8 @@ get MAC algorithm parameters
 {
   EVP_MAC    *mac = CHECK_OBJECT(1, EVP_MAC, "openssl.mac");
   OSSL_PARAM *params = openssl_toparams(L, 2);
+  if (params == NULL)
+    return 2; /* openssl_toparams pushed nil and the message */
   int         ret = EVP_MAC_get_params(mac, params);
   if (ret == 1)
     ret = openssl_pushparams(L, params);

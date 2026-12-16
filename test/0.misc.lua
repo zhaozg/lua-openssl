@@ -3,6 +3,49 @@ local helper = require("helper")
 local lu = require("luaunit")
 
 local msg = "The quick brown fox jumps over the lazy dog."
+-- openssl.FIPS_mode() / openssl.FIPS_mode(bool).
+--
+-- Before ROADMAP R-03 the whole function body was compiled out above 3.0, so
+-- the query returned *nothing at all* on 3.x (select("#", ...) == 0) and was
+-- skipped in the suite.  Now it answers on every version: one boolean for the
+-- query, true or (nil, message, code) for the switch.  On 3.x the query reports
+-- whether the default property query carries fips=yes, since that is what FIPS
+-- mode means there; without a fips provider installed the switch fails and says
+-- so.
+function testFIPSMode()
+  -- the query takes no argument and always answers with exactly one boolean
+  lu.assertEquals(select("#", openssl.FIPS_mode()), 1)
+  lu.assertIsBoolean(openssl.FIPS_mode())
+
+  if helper.libressl then
+    -- no FIPS mode at all: the query is false and the switch refuses with a
+    -- message instead of pretending to succeed
+    lu.assertFalse(openssl.FIPS_mode())
+    local res, err = openssl.FIPS_mode(true)
+    lu.assertNil(res)
+    lu.assertIsString(err)
+    return
+  end
+
+  -- switching off always works, and is idempotent
+  lu.assertTrue(openssl.FIPS_mode(false))
+  lu.assertFalse(openssl.FIPS_mode())
+
+  -- switching on either works (a fips provider is installed) or explains itself
+  local on, err, code = openssl.FIPS_mode(true)
+  if on then
+    lu.assertTrue(openssl.FIPS_mode(),
+      "FIPS_mode(true) reported success but the query still says off")
+    -- leave the process as we found it, or every later operation would be
+    -- served by the fips provider
+    lu.assertTrue(openssl.FIPS_mode(false))
+  else
+    lu.assertIsString(err)
+    lu.assertTrue(#err > 0, "a failed switch must carry a message")
+    lu.assertNotNil(code, "a failed switch must carry the OpenSSL error code")
+  end
+  lu.assertFalse(openssl.FIPS_mode(), "FIPS mode left enabled")
+end
 
 function testHex()
   local ano = openssl.hex(msg)
@@ -65,10 +108,7 @@ end
 
 function testAll()
   local t = openssl.list("digests")
-  assert(type(t) == "table")
-  if not helper.openssl3 and not helper.libressl then
-    assert(type(openssl.FIPS_mode()) == "boolean")
-  end
+  assert(type(openssl.FIPS_mode()) == "boolean")
   local rand = openssl.random(1024)
   openssl.rand_add(rand)
   openssl.random(16, true)

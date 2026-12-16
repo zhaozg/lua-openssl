@@ -134,10 +134,12 @@ function TestBIO:testSetCallback()
   local m = bio.mem("abcd")
 
   if not m.set_callback then
-    lu.skip("bio:set_callback is only built for OpenSSL < 1.1.0")
+    lu.skip("bio:set_callback is only built for OpenSSL < 1.1.0 and LibreSSL < 3.5")
   end
 
-  -- the C helper installs its own info callback and ignores the Lua closure;
-  -- what a caller can rely on is the boolean result
+  -- the C helper installs the OpenSSL tracing info callback and ignores the Lua
+  -- closure; what a caller can rely on is the boolean result.  It answered
+  -- nil on 1.0.2 until the void-returning macro behind it was called properly
+  -- (ROADMAP R-15), so this assertion is the regression test for that.
   lu.assertTrue(m:set_callback(function() end))
 end

@@ -364,36 +364,80 @@ function TestPQCKEM:test_kem_encapsulate_decapsulate()
   if not self.kem_alg then return end
 
   -- Generate KEM key pair
+  -- Generate KEM key pair
   local key = pkey.new(self.kem_alg)
   lu.assertNotNil(key, "Should generate key")
 
   local pub = pkey.get_public(key)
   lu.assertNotNil(pub, "Should get public key")
 
-  -- Encapsulate: create a shared secret with the public key.
-  -- On failure the C side returns (nil, message, code), so the second value is
-  -- the message there and the shared secret on success.
+  -- Encapsulate: create a shared secret with the public key.  On failure the C
   local ct, ss1 = pkey.encapsulate(pub)
-  if not ct then
-    -- Until src/pkey/kem.c is fixed (ROADMAP R-01: it calls
-    -- EVP_PKEY_encrypt_init, which does not exist for KEM key types) report
-    -- this as a skip rather than an empty success.  M2 turns this into a hard
-    -- assertion once the implementation uses EVP_PKEY_encapsulate.
-    lu.skip(string.format("%s encapsulate is not implemented yet: %s",
-      self.kem_alg, tostring(ss1)))
-  end
-
-  lu.assertTrue(#ct > 0, "Ciphertext should not be empty")
-  lu.assertNotNil(ss1, "encapsulate should also return the shared secret")
-  lu.assertTrue(#ss1 > 0, "Shared secret should not be empty")
+  lu.assertNotNil(ct, string.format("%s encapsulate failed: %s",
+    self.kem_alg, tostring(ss1)))
+  lu.assertTrue(#ct > 0, "ciphertext should not be empty")
+  lu.assertIsString(ss1, "encapsulate must also return the shared secret")
+  -- FIPS 203 fixes the shared secret at 32 bytes for every ML-KEM parameter set
+  -- (same for the Kyber sets the OQS provider names).
+  lu.assertEquals(#ss1, 32, "shared secret should be 32 bytes")
   print(string.format("  %s encapsulate: ct=%d bytes, ss=%d bytes",
     self.kem_alg, #ct, #ss1))
 
   -- Decapsulate: recover the shared secret with the private key
   local ss2, decapsulate_error = pkey.decapsulate(key, ct)
-  lu.assertNotNil(ss2, "Should decapsulate shared secret: " .. tostring(decapsulate_error))
-  lu.assertEquals(ss1, ss2, "Shared secrets should match")
+  lu.assertNotNil(ss2, "should decapsulate the shared secret: " .. tostring(decapsulate_error))
+  lu.assertEquals(ss1, ss2, "shared secrets should match")
   print(string.format("  %s encapsulate/decapsulate round-trip passed", self.kem_alg))
+end
+
+-- Negative paths, both of them on purpose:
+--
+--  * a ciphertext of the wrong length has to fail cleanly (nil plus a message,
+--    no Lua error and no bogus secret);
+--  * a tampered ciphertext of the right length is *not* an error for ML-KEM: the
+--    standard prescribes implicit rejection, so a different secret comes back.
+--    What must hold is that it differs.
+function TestPQCKEM:test_kem_decapsulate_rejects_bad_ciphertext()
+  lu.assertNotNil(self.kem_alg, "Need at least one KEM algorithm available")
+  if not self.kem_alg then return end
+
+  local key = pkey.new(self.kem_alg)
+  local pub = pkey.get_public(key)
+  local ct, ss1 = pkey.encapsulate(pub)
+  lu.assertNotNil(ct, "encapsulate failed")
+  lu.assertNotNil(ss1)
+
+  local short, err = pkey.decapsulate(key, ct:sub(1, 8))
+  lu.assertNil(short, "a truncated ciphertext produced a shared secret")
+  lu.assertIsString(err)
+  lu.assertTrue(#err > 0, "the failure must carry a message")
+
+  local tampered = ct:sub(1, 1) .. string.char(ct:byte(2) ~ 0x01) .. ct:sub(3)
+  local other = pkey.decapsulate(key, tampered)
+  lu.assertNotNil(other, "implicit rejection still returns a secret")
+  lu.assertNotEquals(other, ss1,
+    "a tampered ciphertext must not yield the original shared secret")
+  print(string.format("  %s bad-ciphertext handling passed", self.kem_alg))
+end
+
+-- The key kinds are checked: encapsulation takes the public half, decapsulation
+-- the private one.  Passing the wrong one reports a message rather than letting
+-- OpenSSL produce a secret the other side could not have computed.
+function TestPQCKEM:test_kem_wrong_key_kind()
+  lu.assertNotNil(self.kem_alg, "Need at least one KEM algorithm available")
+  if not self.kem_alg then return end
+
+  local key = pkey.new(self.kem_alg)
+  local pub = pkey.get_public(key)
+
+  local ct, err = pkey.encapsulate(key)
+  lu.assertNil(ct, "encapsulating to a private key must not succeed")
+  lu.assertIsString(err)
+
+  local ss
+  ss, err = pkey.decapsulate(pub, string.rep("\0", 32))
+  lu.assertNil(ss, "decapsulating with a public key must not succeed")
+  lu.assertIsString(err)
 end
 
 function TestPQCKEM:test_kem_key_export_import()
@@ -421,12 +465,10 @@ function TestPQCKEM:test_kem_key_export_import()
 
   -- Test with re-imported keys
   local ct, ss1 = pkey.encapsulate(pub2)
-  if not ct then
-    lu.skip(string.format("%s encapsulate is not implemented yet: %s",
-      self.kem_alg, tostring(ss1)))
-  end
-  lu.assertNotNil(ss1, "encapsulate should return the shared secret")
-  lu.assertTrue(#ss1 > 0, "Shared secret should not be empty")
+  lu.assertNotNil(ct, string.format("%s encapsulate failed after re-import: %s",
+    self.kem_alg, tostring(ss1)))
+  lu.assertIsString(ss1, "encapsulate should return the shared secret")
+  lu.assertEquals(#ss1, 32, "shared secret should be 32 bytes")
 
   local ss2, decapsulate_error = pkey.decapsulate(key2, ct)
   lu.assertNotNil(ss2, "Should decapsulate with re-imported key: " .. tostring(decapsulate_error))

@@ -27,7 +27,10 @@ function TestEdDSA:testEd25519KeyGen()
   assert(key:is_private())
   local info = key:parse()
   assert(info.type == "ED25519")
-  assert(info.bits == 256) -- Ed25519 reports 256 bits in OpenSSL
+  -- EVP_PKEY_bits() for an EdDSA key is a nominal number, not a key size, and
+  -- OpenSSL changed it: 3.x says 256, 1.1.1 says 253.  Both are "a 32-byte
+  -- Ed25519 key", and pinning one of them makes the other version red.
+  assert(info.bits == 256 or info.bits == 253, tostring(info.bits))
 end
 
 -- Test Ed25519 signature and verification
@@ -148,7 +151,8 @@ function TestEdDSA:testEd448KeyGen()
   assert(key:is_private())
   local info = key:parse()
   assert(info.type == "ED448")
-  assert(info.bits == 456) -- Ed448 reports 456 bits in OpenSSL
+  -- See the note at the top: 456 on 3.x, 448 on 1.1.1.
+  assert(info.bits == 456 or info.bits == 448, tostring(info.bits))
 end
 
 -- Test Ed448 signature and verification

@@ -185,6 +185,27 @@ openssl_pkey_is_private(EVP_PKEY *pkey)
     break;
   }
 #endif
+#ifdef LUAOPENSSL_HAVE_RAWPKEY
+  /* EdDSA and XEC keys: the switch above has no case for them, so on 1.1.x a
+   * freshly generated ED25519/X25519 key answered 0 here -- and export() then
+   * wrote the public half of a private key (ROADMAP R-14).  They keep their
+   * private part as raw bytes; EVP_PKEY_get_raw_private_key() is the only way
+   * to ask below 3.0. */
+  case EVP_PKEY_ED25519:
+  case EVP_PKEY_ED448:
+  case EVP_PKEY_X25519:
+  case EVP_PKEY_X448: {
+    /* 1.1.x answers the *length* query with the fixed size of the algorithm
+     * even for a public-only key, so the length proves nothing; the private
+     * part has to be read into a buffer.  64 bytes covers the largest raw
+     * private key of the four types (X448: 56, ED448: 57). */
+    unsigned char raw[64];
+    size_t        len = sizeof(raw);
+
+    ret = EVP_PKEY_get_raw_private_key(pkey, raw, &len) == 1;
+    break;
+  }
+#endif
   default:
     break;
   }

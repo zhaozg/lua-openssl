@@ -93,9 +93,19 @@ opt_cipher(lua_State *L, int idx, const char *alg)
   const EVP_CIPHER *cipher = NULL;
 
   switch (lua_type(L, idx)) {
-  case LUA_TSTRING:
-    cipher = EVP_get_cipherbyname(lua_tostring(L, idx));
+  case LUA_TSTRING: {
+    const char *name = lua_tostring(L, idx);
+
+    cipher = EVP_get_cipherbyname(name);
+#ifdef LUAOPENSSL_HAVE_CHACHA20_POLY1305_FUNC
+    /* 1.1.x has the ChaCha20-Poly1305 cipher but never registers it under a
+     * name, so the lookup above always fails there; see private.h. */
+    if (cipher == NULL &&
+        (strcasecmp(name, "chacha20-poly1305") == 0 || strcasecmp(name, "ChaCha20-Poly1305") == 0))
+      cipher = EVP_chacha20_poly1305();
+#endif
     break;
+  }
   case LUA_TNUMBER:
     cipher = EVP_get_cipherbynid(lua_tointeger(L, idx));
     break;

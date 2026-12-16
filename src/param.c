@@ -142,6 +142,41 @@ get_param_type(const char *name, PARAM_NUMBER_TYPE *nt)
   return 0;
 }
 
+/* Read an integer parameter out of the buffer OpenSSL filled in.
+ *
+ * p->data is storage, not the value: casting it to lua_Integer is what made
+ * every integer read back through kdf_ctx:get_params() come out as the
+ * address of the buffer (ROADMAP R-12).  The value sits in the first
+ * data_size bytes, in the host byte order, and OpenSSL may report the width
+ * it actually wrote in return_size. */
+static int
+param_read_int(const OSSL_PARAM *p, long long *out)
+{
+  size_t         sz = p->return_size ? p->return_size : p->data_size;
+  const unsigned char *src = (const unsigned char *)p->data;
+  unsigned char *dst;
+  unsigned long long v = 0;
+
+  if (src == NULL || sz == 0 || sz > sizeof(v))
+    return 0;
+
+  dst = (unsigned char *)&v;
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  memcpy(dst + sizeof(v) - sz, src, sz);  /* most significant byte first */
+#else
+  memcpy(dst, src, sz);                   /* least significant byte first */
+#endif
+
+  /* Sign-extend a narrow OSSL_PARAM_INTEGER; the unsigned kind does not. */
+  if (p->data_type == OSSL_PARAM_INTEGER && sz < sizeof(v) &&
+      (v & (1ULL << (sz * 8 - 1))))
+    v |= ~0ULL << (sz * 8);
+
+  *out = (long long)v;
+  return 1;
+}
+
 int
 openssl_pushparams(lua_State *L, const OSSL_PARAM *params)
 {
@@ -163,12 +198,24 @@ openssl_pushparams(lua_State *L, const OSSL_PARAM *params)
       lua_pushliteral(L, "data");
       switch (p->data_type) {
       case OSSL_PARAM_INTEGER:
-      case OSSL_PARAM_UNSIGNED_INTEGER:
-        lua_pushinteger(L, (lua_Integer)p->data);
+      case OSSL_PARAM_UNSIGNED_INTEGER: {
+        long long v = 0;
+        if (param_read_int(p, &v))
+          lua_pushinteger(L, (lua_Integer)v);
+        else
+          lua_pushnil(L);
         break;
-      case OSSL_PARAM_REAL:
-        lua_pushnumber(L, (lua_Number)p->data_type);
+      }
+      case OSSL_PARAM_REAL: {
+        double d = 0;
+        size_t sz = p->return_size ? p->return_size : p->data_size;
+        /* p->data_type was pushed here before, i.e. the constant 5 or 6
+         * instead of the number; read the double the buffer holds. */
+        if (sz == sizeof(double))
+          memcpy(&d, p->data, sizeof(double));
+        lua_pushnumber(L, (lua_Number)d);
         break;
+      }
       case OSSL_PARAM_UTF8_STRING:
       case OSSL_PARAM_OCTET_STRING:
         lua_pushlstring(L, (const char *)p->data, p->return_size);
@@ -194,6 +241,7 @@ openssl_toparams(lua_State *L, int idx)
 {
   OSSL_PARAM *params;
   lua_Number *values;
+  const char *last_name = "(unknown)";
 
   size_t i, len = lua_rawlen(L, idx);
 
@@ -218,10 +266,21 @@ openssl_toparams(lua_State *L, int idx)
     lua_pushliteral(L, "name");
     lua_rawget(L, -2);
     name = luaL_checkstring(L, -1);
+    last_name = name;
     lua_pop(L, 1);
 
     type = get_param_type(name, &nt);
-
+    if (type == 0) {
+      /* Unknown name.  It used to be dropped (with a note on stderr) and the
+       * parameter list then reached OpenSSL empty, which succeeds: a typo in
+       * a KDF parameter name was a silent no-op (ROADMAP R-12).  Return NULL
+       * with (nil, message) on the stack instead; callers turn that into
+       * their own two-value failure return. */
+      OPENSSL_free(params);
+      lua_pushnil(L);
+      lua_pushfstring(L, "unknown parameter name: %s", name);
+      return NULL;
+    }
     /* get parameter data */
     lua_pushliteral(L, "data");
     lua_rawget(L, -2);
@@ -287,9 +346,8 @@ openssl_toparams(lua_State *L, int idx)
           break;
         }
         default:
-          fprintf(stderr, "%s:%d in %s: Error NYI\n", __FILE__, __LINE__, __FUNCTION__);
           lua_pop(L, 2);
-          goto done;
+          goto fail;
         }
       } break;
       case OSSL_PARAM_UTF8_STRING:
@@ -301,19 +359,25 @@ openssl_toparams(lua_State *L, int idx)
         params[i] = OSSL_PARAM_construct_octet_string(name, (void *)str, sz);
         break;
       default:
-        fprintf(stderr, "%s:%d in %s: Error NYI\n", __FILE__, __LINE__, __FUNCTION__);
         lua_pop(L, 2);
-        goto done;
+        goto fail;
       }
     }
     lua_pop(L, 1);
     lua_pop(L, 1);
   }
 
-done:
-
   params[i] = OSSL_PARAM_construct_end();
   return params;
+
+fail:
+  /* Nothing is constructed for this entry and nothing is reported either:
+   * stop rather than hand OpenSSL a truncated (and therefore silently
+   * successful) parameter list. */
+  OPENSSL_free(params);
+  lua_pushnil(L);
+  lua_pushfstring(L, "unsupported parameter type for: %s", last_name);
+  return NULL;
 }
 
 int

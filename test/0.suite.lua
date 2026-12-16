@@ -171,3 +171,39 @@ function TestSuiteWiring:testMemleaksReplayListIsReal()
   lu.assertEquals(#unwired, 0,
     "memleaks.lua replays a suite that test.lua does not run: " .. table.concat(unwired, ", "))
 end
+
+-- Child processes: a test that spawns a helper which is not in the tree still
+-- reports ok, because the spawn runs inside a libuv callback where the error is
+-- swallowed.  That is how 8.ssl.lua kept spawning 8.bio_uv_c.lua for months
+-- (ROADMAP R-13).  Checked statically: every "*.lua" literal handed to
+-- helper.spawn (or to a local spawn wrapper) must exist.
+function TestSuiteWiring:testSpawnedHelpersExist()
+  local files = list_lua_files()
+  if not files then
+    lu.skip("cannot list *.lua in this environment")
+  end
+
+  local present = {}
+  for _, name in ipairs(files) do present[name] = true end
+
+  local missing, checked = {}, 0
+  for _, name in ipairs(files) do
+    -- This file only mentions spawn in a comment; skip it so the pattern below
+    -- sees real call sites only.
+    if name ~= "0.suite.lua" then
+      local src = read_file(name) or ""
+      -- spawn(LUA, { "x.lua", ... }) and spawn("x.lua", ...) both appear.
+      for lit in src:gmatch('spawn%s*%([^\n]-{?%s*"([^"]+%.lua)"') do
+        checked = checked + 1
+        if not present[lit] then
+          missing[#missing + 1] = name .. " spawns " .. lit
+        end
+      end
+    end
+  end
+
+  table.sort(missing)
+  lu.assertTrue(checked > 0,
+    "the spawn sweep found no call site at all -- has the pattern changed?")
+  lu.assertEquals(#missing, 0, table.concat(missing, "; "))
+end

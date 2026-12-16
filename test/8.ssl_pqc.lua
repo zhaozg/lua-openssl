@@ -2,35 +2,31 @@
 Tests for src/ssl_pqc.c -- the PQC (post-quantum) TLS integration layer.
 
 This module is compiled in only for OpenSSL >= 3.0 (non-LibreSSL); ssl.c guards
-the registration of the six ctx methods and the two module-level functions with
+the registration of the ctx methods and the two module-level functions with
 `#if OPENSSL_VERSION_NUMBER >= 0x30000000L && !defined(LIBRESSL_VERSION_NUMBER)`.
 
 Before this file existed none of the six methods
-(set_pqc_sigalgs / set_pqc_groups / set_pqc_hybrid_groups / get_pqc_sigalgs /
-get_pqc_groups / is_pqc_available) nor the two module functions
+(set_pqc_sigalgs / set_pqc_groups / set_pqc_hybrid_groups / available_pqc_sigalgs /
+available_pqc_groups / is_pqc_available) nor the two module functions
 (ssl.list_pqc_algorithms / ssl.is_pqc_available) had a single assertion.
 
-Two notes on what is *not* asserted here, because the implementation does not
-do what its LDoc says:
+Two contracts that were broken until the M2 fixes (ROADMAP R-11) and are
+asserted here now:
 
-  * get_pqc_sigalgs() / get_pqc_groups() ignore the ctx and return the list of
-    algorithms *available* in the current provider configuration, not the list
-    that was configured on this ctx.  A set-then-get round-trip therefore
-    cannot be asserted; the tests pin the current behaviour instead
-    (ROADMAP R-11).
+  * Names are probed against the TLS layer, not against EVP keygen.  TLS group
+    names are compact ("MLKEM768", "X25519MLKEM768") while EVP key types are
+    hyphenated ("ML-KEM-768"); feeding the second to SSL_CTX_set1_groups_list()
+    fails.  Everything list_pqc_algorithms() reports is a name the setters take.
 
-  * set_pqc_groups()/set_pqc_hybrid_groups() feed the SSL layer the names from
-    the static tables in ssl_pqc.c ("ML-KEM-768", "X25519+ML-KEM-768"), while
-    the TLS layer of OpenSSL 3.5 / Tongsuo 8.5.0 only accepts the compact
-    spelling ("mlkem768", "X25519MLKEM768").  pqc_algorithm_available() probes
-    EVP keygen availability, not TLS group names, so the probe passes and the
-    call fails afterwards.  The positive-path assertions below are therefore
-    written against the documented contract -- boolean true, or nil plus a
-    non-empty message -- rather than against a specific name (ROADMAP R-11).
+  * The list-returning methods are called available_pqc_sigalgs/groups because
+    that is what they answer.  OpenSSL has no API to read a configured sigalgs
+    or groups list back off an SSL_CTX, so a "get what I set" round-trip cannot
+    be implemented; the old get_pqc_* names are kept as aliases.
 ]]
 local lu = require("luaunit")
 local openssl = require("openssl")
 local ssl = openssl.ssl
+local bio = openssl.bio
 local helper = require("helper")
 
 TestSSL_PQC = {}
@@ -39,8 +35,8 @@ local CTX_METHODS = {
   "set_pqc_sigalgs",
   "set_pqc_groups",
   "set_pqc_hybrid_groups",
-  "get_pqc_sigalgs",
-  "get_pqc_groups",
+  "available_pqc_sigalgs",
+  "available_pqc_groups",
   "is_pqc_available",
 }
 
@@ -78,11 +74,7 @@ function TestSSL_PQC:testIsPqcAvailable()
   lu.assertIsBoolean(any)
   lu.assertIsBoolean(ssl.is_pqc_available())
 
-  -- an unknown name is not available, and that must be a clean false, not an error.
-  -- This only works for the module-level function: the ctx method reads its
-  -- algorithm from stack index 1, which is `self` when called as a method, so
-  -- lua_tostring() there yields NULL and the named form is unreachable
-  -- (ROADMAP R-11).
+  -- an unknown name is not available, and that must be a clean false, not an error
   lu.assertFalse(ssl.is_pqc_available("NOT-A-REAL-PQC-ALGORITHM"))
 
   -- ctx method and module function must agree on the general question
@@ -90,15 +82,18 @@ function TestSSL_PQC:testIsPqcAvailable()
     "ctx:is_pqc_available() and ssl.is_pqc_available() disagree without an argument")
 end
 
--- Pinned defect (ROADMAP R-11): the ctx method ignores its argument, so
--- `ctx:is_pqc_available("NOT-A-REAL-PQC-ALGORITHM")` answers the general question
--- instead of checking that one name.  When R-11 is fixed this assertion has to
--- become `lu.assertFalse(...)` and that flip is the point of pinning it here.
-function TestSSL_PQC:testCtxIsPqcAvailableIgnoresArgument()
-  local any = self.ctx:is_pqc_available()
-  local named = self.ctx:is_pqc_available("NOT-A-REAL-PQC-ALGORITHM")
-  lu.assertEquals(named, any,
-    "ctx:is_pqc_available(name) no longer ignores its argument: update this test")
+-- The ctx method used to read its algorithm from stack index 1, which is the
+-- ctx itself in a method call: lua_tostring() on it yields NULL, the named form
+-- was unreachable and the call silently answered the *general* question
+-- (ROADMAP R-11).  It has to look at index 2 when called as a method.
+function TestSSL_PQC:testCtxIsPqcAvailableChecksItsArgument()
+  lu.assertFalse(self.ctx:is_pqc_available("NOT-A-REAL-PQC-ALGORITHM"),
+    "ctx:is_pqc_available(name) still ignores its argument")
+  -- and agrees with the module-level function on a real name
+  for _, name in ipairs(ssl.list_pqc_algorithms().sigalgs) do
+    lu.assertTrue(self.ctx:is_pqc_available(name),
+      "ctx:is_pqc_available(" .. name .. ") says no, the module function says yes")
+  end
 end
 
 function TestSSL_PQC:testListPqcAlgorithms()
@@ -125,19 +120,66 @@ function TestSSL_PQC:testListPqcAlgorithms()
   end
 end
 
--- get_pqc_sigalgs() returns the *available* signature algorithms (it ignores the
--- ctx), so it must agree with list_pqc_algorithms().sigalgs.  Pinning the actual
--- behaviour until the doc/implementation mismatch is resolved.
-function TestSSL_PQC:testGetPqcSigalgs()
-  local got = self.ctx:get_pqc_sigalgs()
-  lu.assertIsTable(got)
-  lu.assertEquals(got, ssl.list_pqc_algorithms().sigalgs)
+-- The advertised invariant: what is listed is what the setters take.  This is
+-- the check that would have caught the group-name mismatch of R-11.
+function TestSSL_PQC:testEverythingListedIsSettable()
+  local algs = ssl.list_pqc_algorithms()
+  if #algs.sigalgs == 0 and #algs.groups == 0 then
+    lu.skip("no PQC algorithms available in this provider configuration")
+  end
+
+  for _, name in ipairs(algs.sigalgs) do
+    local ctx = assert(ssl.ctx_new(helper.sslProtocol()))
+    local res, err = ctx:set_pqc_sigalgs(name)
+    lu.assertTrue(res == true,
+      string.format("sigalg %q is listed as available but set_pqc_sigalgs refused it: %s",
+        name, tostring(err)))
+  end
+
+  for _, name in ipairs(algs.groups) do
+    local ctx = assert(ssl.ctx_new(helper.sslProtocol()))
+    local res, err = ctx:set_pqc_groups(name)
+    lu.assertTrue(res == true,
+      string.format("group %q is listed as available but set_pqc_groups refused it: %s",
+        name, tostring(err)))
+  end
 end
 
-function TestSSL_PQC:testGetPqcGroups()
-  local got = self.ctx:get_pqc_groups()
+-- available_pqc_sigalgs() reports what this build can use, so it agrees with
+-- list_pqc_algorithms().sigalgs.  It cannot report "what I configured on this
+-- ctx": OpenSSL has no API to read that back.
+function TestSSL_PQC:testAvailablePqcSigalgs()
+  local got = self.ctx:available_pqc_sigalgs()
+  lu.assertIsTable(got)
+  lu.assertEquals(got, ssl.list_pqc_algorithms().sigalgs)
+
+  -- the old name is the same function
+  lu.assertEquals(self.ctx:get_pqc_sigalgs(), got)
+end
+
+function TestSSL_PQC:testAvailablePqcGroups()
+  local got = self.ctx:available_pqc_groups()
   lu.assertIsTable(got)
   lu.assertEquals(got, ssl.list_pqc_algorithms().groups)
+
+  lu.assertEquals(self.ctx:get_pqc_groups(), got)
+end
+
+-- TLS group names and EVP key type names live in different namespaces; this is
+-- the mistake that made every set_pqc_groups() call fail.
+function TestSSL_PQC:testTlsNamesAreNotEvpNames()
+  local algs = ssl.list_pqc_algorithms()
+  local has_mlkem = false
+  for _, name in ipairs(algs.groups) do
+    if name == "MLKEM768" then has_mlkem = true end
+  end
+  if not has_mlkem then
+    lu.skip("this build does not offer the MLKEM768 group")
+  end
+
+  lu.assertTrue(ssl.is_pqc_available("MLKEM768"))
+  lu.assertFalse(ssl.is_pqc_available("ML-KEM-768"),
+    "the EVP key type name is not a TLS group name")
 end
 
 function TestSSL_PQC:testSetPqcSigalgsRejectsUnknownNames()
@@ -161,49 +203,72 @@ function TestSSL_PQC:testSetPqcGroupsRejectsUnknownNames()
   lu.assertTrue(#err > 0)
 end
 
--- Positive path: with PQC algorithms present, at least one configuration path
--- must actually reach the SSL layer successfully.  Today set_pqc_groups() always
--- fails on OpenSSL 3.5 / Tongsuo 8.5.0 because of the group-name spelling
--- mismatch described at the top of this file, so this assertion is deliberately
--- weak (>= 1 of 2).  Once ROADMAP R-11 is fixed it should become two separate
--- hard assertions.
-function TestSSL_PQC:testAtLeastOneConfigurationPathWorks()
-  local algs = ssl.list_pqc_algorithms()
-  if #algs.sigalgs == 0 and #algs.groups == 0 then
-    lu.skip("no PQC algorithms available in this provider configuration")
-  end
-
-  local ctx = assert(ssl.ctx_new(helper.sslProtocol()))
-  local successes = 0
-
-  if #algs.sigalgs > 0 then
-    local res, err = ctx:set_pqc_sigalgs(algs.sigalgs[1])
-    assert_set_contract(res, err)
-    if res then successes = successes + 1 end
-  end
-
-  if #algs.groups > 0 then
-    local res, err = ctx:set_pqc_groups(algs.groups[1])
-    assert_set_contract(res, err)
-    if res then successes = successes + 1 end
-  end
-
-  lu.assertTrue(successes > 0,
-    "neither set_pqc_sigalgs() nor set_pqc_groups() configured anything, " ..
-    "although list_pqc_algorithms() advertises PQC algorithms")
-end
-
 -- The auto-detect form (no arguments) must follow the same contract; it is the
--- form documented as "enable everything available".
+-- form documented as "enable everything available".  Both halves now succeed
+-- whenever the list is non-empty -- before R-11 the group half could not, in
+-- any form at all.
 function TestSSL_PQC:testAutoDetectContract()
+  local algs = ssl.list_pqc_algorithms()
   local ctx = assert(ssl.ctx_new(helper.sslProtocol()))
 
   local res, err = ctx:set_pqc_sigalgs()
   assert_set_contract(res, err)
+  if #algs.sigalgs > 0 then
+    lu.assertTrue(res == true, "set_pqc_sigalgs() failed although algorithms are listed: " .. tostring(err))
+  end
 
   res, err = ctx:set_pqc_groups()
   assert_set_contract(res, err)
+  if #algs.groups > 0 then
+    lu.assertTrue(res == true, "set_pqc_groups() failed although groups are listed: " .. tostring(err))
+  end
 
   res, err = ctx:set_pqc_hybrid_groups()
   assert_set_contract(res, err)
+end
+
+-- A real TLS 1.3 handshake over a memory BIO pair, with both sides restricted
+-- to one PQC group.  This is the case R-02 could not write while set_pqc_groups
+-- refused every group name.
+function TestSSL_PQC:testHandshakeWithPqcGroup()
+  local algs = ssl.list_pqc_algorithms()
+  if #algs.groups == 0 then
+    lu.skip("no PQC groups available in this provider configuration")
+  end
+  local group = algs.groups[1]
+
+  local cert, key = helper.sign({ { CN = "pqc" } })
+  local server_ctx = assert(ssl.ctx_new(helper.sslProtocol(true)))
+  local client_ctx = assert(ssl.ctx_new(helper.sslProtocol(false)))
+  assert(server_ctx:use(key, cert))
+  client_ctx:verify_mode(ssl.none)
+
+  local ok, err = server_ctx:set_pqc_groups(group)
+  lu.assertTrue(ok == true, "server refused " .. group .. ": " .. tostring(err))
+  ok, err = client_ctx:set_pqc_groups(group)
+  lu.assertTrue(ok == true, "client refused " .. group .. ": " .. tostring(err))
+
+  local server_bio, client_bio = bio.pair()
+  local server = assert(server_ctx:ssl(server_bio))
+  local client = assert(client_ctx:ssl(client_bio))
+  server:set_accept_state()
+  client:set_connect_state()
+
+  local done = false
+  for _ = 1, 16 do
+    local client_ok, client_error = client:handshake()
+    lu.assertNotNil(client_ok, "client handshake failed: " .. tostring(client_error))
+    local server_ok, server_error = server:handshake()
+    lu.assertNotNil(server_ok, "server handshake failed: " .. tostring(server_error))
+    if client_ok and server_ok then
+      done = true
+      break
+    end
+  end
+  lu.assertTrue(done, "TLS handshake with " .. group .. " did not complete")
+
+  local cipher = client:current_cipher()
+  lu.assertNotNil(cipher, "no negotiated cipher")
+  lu.assertEquals(cipher.version, "TLSv1.3",
+    "a PQC group is a TLS 1.3 feature, but the connection came up as " .. tostring(cipher.version))
 end

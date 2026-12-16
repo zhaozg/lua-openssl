@@ -142,6 +142,50 @@ ossl_rt_matches_build(void)
   return rt == bt;
 }
 
+/* ---------------------------------------------------------------------------
+ * FIPS mode
+ *
+ * Pre-3.0 has a process-wide switch: FIPS_mode() reads it, FIPS_mode_set()
+ * writes it and fails when no fips-enabled libcrypto is linked.  OpenSSL 3.0
+ * removed both: FIPS is now a property query ("fips=yes") on the default
+ * library context, and whether a given operation ends up in the fips provider
+ * is decided per operation.  EVP_default_properties_is_fips_enabled() reads
+ * that query back, EVP_default_properties_enable_fips() writes it.
+ *
+ * The two are close enough to present one API to openssl.c.  LibreSSL ships
+ * neither (it dropped FIPS support), so it reports "always off" and answers
+ * the setter with -1 rather than a failure with an empty error queue.
+ * ------------------------------------------------------------------------- */
+
+int
+ossl_fips_mode_get(void)
+{
+#if defined(LUAOPENSSL_HAVE_EVP_FIPS_PROPERTY)
+  return EVP_default_properties_is_fips_enabled(NULL) ? 1 : 0;
+#elif defined(LIBRESSL_VERSION_NUMBER)
+  return 0;
+#else
+  return FIPS_mode() ? 1 : 0;
+#endif
+}
+
+int
+ossl_fips_mode_set(int on)
+{
+#if defined(LUAOPENSSL_HAVE_EVP_FIPS_PROPERTY)
+  /* Returns 1 even when no fips provider is installed: it only sets the
+   * default property query, and every later operation then fails on its own
+   * when nothing can satisfy it.  That is how OpenSSL 3.x intends it. */
+  return EVP_default_properties_enable_fips(NULL, on ? 1 : 0) >= 1 ? 1 : 0;
+#elif defined(LIBRESSL_VERSION_NUMBER)
+  (void)on;
+  return -1;
+#else
+  return FIPS_mode_set(on ? 1 : 0) >= 1 ? 1 : 0;
+#endif
+}
+
+
 /* Below are the shims needed by pre-1.1.0 (1.0.2 included) only: in those
  * releases the structs are public and references are bumped by hand with
  * CRYPTO_add. Since 1.1.0 everything has *_up_ref, so nothing to provide. */

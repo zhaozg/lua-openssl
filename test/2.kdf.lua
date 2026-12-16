@@ -974,15 +974,34 @@ function TestKDF:testKDFCTXParams()
   ctx2:set_params({ { name = "iter", data = 5 } })
   lu.assertEquals(ctx2:derive({ { name = "key", data = "password" } }), key)
 
-  -- get_params needs a name *and* a data placeholder to have a buffer to fill;
-  -- with only a name the parameter list reaches OpenSSL empty and an empty
-  -- table comes back. Pin that, and the shape of the filled-in answer.
+  -- get_params needs a name *and* a data placeholder: the placeholder is the
+  -- buffer OpenSSL writes into.  Without one nothing is constructed and an empty
+  -- table comes back -- documented, and pinned here so a change is noticed.
   local got = ctx:get_params({ { name = "size", data = 0 } })
   lu.assertIsTable(got)
   lu.assertEquals(#got, 1)
   lu.assertEquals(got[1].name, "size")
-  -- NOTE: got[1].data is currently pushed as (lua_Integer)p->data, i.e. the
-  -- pointer rather than the value -- see ROADMAP R-12.  Not asserted here on
-  -- purpose; the shape above is what a fix must keep.
+
+  -- The value is the number OpenSSL wrote, not the address of the buffer it
+  -- wrote into (ROADMAP R-12: openssl_pushparams pushed (lua_Integer)p->data).
+  -- HKDF answers SIZE_MAX for "size", i.e. "output length is not bounded",
+  -- which arrives as -1 in a signed lua_Integer.
+  lu.assertIsNumber(got[1].data)
+  lu.assertEquals(got[1].data, -1,
+    "HKDF reports an unbounded output size as SIZE_MAX")
+
   lu.assertIsTable(ctx:get_params({ { name = "size" } }))
+
+  -- A parameter name outside the known tables is an error now: it used to be
+  -- dropped with a note on stderr, the list reached OpenSSL empty and the call
+  -- reported success, so a typo was silent (ROADMAP R-12).
+  local bogus, err = ctx:set_params({ { name = "no-such-kdf-param", data = 1 } })
+  lu.assertNil(bogus, "set_params() accepted an unknown parameter name")
+  lu.assertIsString(err)
+  lu.assertTrue(err:match("no%-such%-kdf%-param") ~= nil,
+    "the error should name the parameter: " .. tostring(err))
+
+  bogus, err = ctx:get_params({ { name = "no-such-kdf-param", data = 0 } })
+  lu.assertNil(bogus, "get_params() accepted an unknown parameter name")
+  lu.assertIsString(err)
 end

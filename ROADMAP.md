@@ -17,9 +17,9 @@ observed output is quoted verbatim.
 
 | ID | Item | Severity | Area | Milestone |
 |----|------|----------|------|-----------|
-| R-01 | KEM `encapsulate` built on the wrong EVP API, test passes anyway | P0 | `src/pkey/kem.c` | M2 |
-| R-02 | `ssl_pqc.c` module has zero test coverage | P0 | `src/ssl_pqc.c` | M1 |
-| R-03 | `openssl.FIPS_mode()` returns 0 values on 3.x and is skipped by the suite | P0 | `src/openssl.c` | M2 |
+| R-01 | KEM `encapsulate` built on the wrong EVP API, test passes anyway | P0 | `src/pkey/kem.c` | M2 done |
+| R-02 | `ssl_pqc.c` module has zero test coverage | P0 | `src/ssl_pqc.c` | M1 + M2 |
+| R-03 | `openssl.FIPS_mode()` returns 0 values on 3.x and is skipped by the suite | P0 | `src/openssl.c` | M2 done |
 | R-04 | Four test files are never executed by `test/test.lua` | P1 | `test/` | M1 |
 | R-05 | No minimum-version gate anywhere | P1 | `src/private.h`, tests | M3 |
 | R-06 | Tongsuo cannot be identified at runtime; no `features` table | P1 | `src/openssl.c`, `README.md` | M3 |
@@ -27,25 +27,30 @@ observed output is quoted verbatim.
 | R-08 | Small untested surfaces + one assertion-free test body | P2 | various | M1 |
 | R-09 | Tongsuo CI job thin: 1 Lua, 2 OS, no sanitizers, no coveralls | P2 | `.github/` | M4 |
 | R-10 | PQC test file silently returns instead of skipping | P2 | `test/9.pqc.lua` | M1 |
-| R-11 | `ssl_pqc.c`: group names unusable, `get_*` is not a getter, ctx arg ignored | P0 | `src/ssl_pqc.c` | — (found in M1) |
-| R-12 | `openssl_pushparams` pushes a pointer as the integer value | P1 | `src/param.c` | — (found in M1) |
-| R-13 | `8.ssl.lua` spawns `8.bio_uv_c.lua`, which does not exist | P2 | `test/8.ssl.lua` | — (found in M1) |
+| R-11 | `ssl_pqc.c`: group names unusable, `get_*` is not a getter, ctx arg ignored | P0 | `src/ssl_pqc.c` | M2 done |
+| R-12 | `openssl_pushparams` pushes a pointer as the integer value | P1 | `src/param.c` | done in M2 |
+| R-13 | `8.ssl.lua` spawns `8.bio_uv_c.lua`, which does not exist | P2 | `test/8.ssl.lua` | done in M2 |
+| R-14 | `pkey:is_private()` answers 0 for EdDSA/XEC on 1.1.x, so `export()` writes the public key | P1 | `src/pkey.c` | done in M2 |
+| R-15 | `bio:set_callback()` returns nil below 1.1.0 (void macro cast to int) | P2 | `src/bio.c` | done in M2 |
+| R-16 | `cipher.get("chacha20-poly1305")` unreachable on 1.1.x (cipher ships, registered under no name) | P1 | `src/misc.c` | done in M2 |
 
 Baseline numbers to track:
 
 ```
-                       before M1        after M1
-make test              Ran 266          Ran 320, 320 successes, 0 failures, 5 skipped
-total cases            266              325 (320 run + 5 skipped)
-test/*.lua             67 files         69 files (0.suite.lua, 8.ssl_pqc.lua added)
-lu.skip occurrences    4 files, all    5 reported skips, all in the active suite
-                       orphans
+                        before M1     after M1      after M2     after M2 (7 builds)
+make test               266           320           328           220..328
+successes / failures    266 / 0       320 / 0       328 / 0       0 failures anywhere
+skipped                 0 (orphans)   none          3             3..54, all named
+test/*.lua              67 files      69 files      69 files      69 files
 ```
 
 Before M1 the suite reported zero skips because every "skip" was spelled
 `if cond then return end`.  Nothing in the active suite could report "I did not run".
-The five skips after M1 are all deliberate and name the reason, e.g.
-`# SKIP bio:set_callback is only built for OpenSSL < 1.1.0`.
+M2 removes two of the M1 skips: both ML-KEM `encapsulate` skips are gone, because the
+KEM API works now (R-01) and those assertions are hard.  The three remaining skips on a
+full 3.x build are `bio:set_callback` and `ssl:set_debug` (compiled out above 1.1.0) and
+oqsprovider (not installed here); older targets add version skips, each naming its
+version (see the matrix below).
 
 ---
 
@@ -128,9 +133,16 @@ flip loudly when fixed.
       bogus names fails; a bogus name mixed with a real one is silently dropped)
 - [x] `is_pqc_available()` true/false both asserted (module-level; the ctx form is R-11)
 - [x] `ssl.list_pqc_algorithms()` table shape + round-trip with `is_pqc_available`
-- [ ] TLS 1.3 handshake with a hybrid KEM group — **deferred**: it cannot work until R-11
-      is fixed, because `set_pqc_groups()` cannot accept any group name today
+- [x] TLS 1.3 handshake with a hybrid KEM group — **deferred in M1, done in M2**: it could
+      not work until R-11 was fixed, because `set_pqc_groups()` could accept no group name
+      at all.  `test/8.ssl_pqc.lua:testHandshakeWithPqcGroup` now restricts both sides to
+      one PQC group and runs a TLS 1.3 handshake over a memory BIO pair.
 
+M2 also flipped the three R-11 pins into positive assertions and added the two that could
+not be written before: `testCtxIsPqcAvailableChecksItsArgument` (argument honoured),
+`testAvailablePqcSigalgs` / `testAvailablePqcGroups` (the renamed, honest getters), and
+`testEverythingListedIsSettable` (every advertised name is accepted by the matching
+setter — the drift check that would have caught the group-name bug).
 ### R-08 — Small untested surfaces ✅
 
 | Surface | File | Was | Now |
@@ -195,20 +207,45 @@ Worse, the Lua-level failure is misreported: `pkey.encapsulate(pub)` returns
 `nil, "could not load the shared library"` — an error left over from the zlib/compress
 probe at module load, because the error queue is never cleared before the call.
 
-- [ ] Switch to `EVP_PKEY_encapsulate_init` / `EVP_PKEY_encapsulate` and
+- [x] Switch to `EVP_PKEY_encapsulate_init` / `EVP_PKEY_encapsulate` and
       `EVP_PKEY_decapsulate_init` / `EVP_PKEY_decapsulate`
-- [ ] Two-pass size negotiation (call once with `NULL` outputs to learn lengths) rather than
+- [x] Two-pass size negotiation (call once with `NULL` outputs to learn lengths) rather than
       a guessed buffer size
-- [ ] Gate with a `LUAOPENSSL_HAVE_EVP_KEM`-style probe in `src/private.h`; no `#if
+- [x] Gate with a `LUAOPENSSL_HAVE_EVP_KEM`-style probe in `src/private.h`; no `#if
       OPENSSL_VERSION_NUMBER` in `kem.c`
-- [ ] `ERR_clear_error()` before the operation, and push the *real* error on failure
-- [ ] Tests become hard assertions: `ct ~= nil`, `#ct > 0`, `#ss == 32`,
+- [x] `ERR_clear_error()` before the operation, and push the *real* error on failure
+- [x] Tests become hard assertions: `ct ~= nil`, `#ct > 0`, `#ss == 32`,
       `decapsulate(key, ct) == ss`, and a negative case (`decapsulate` with a corrupted
       ciphertext must fail cleanly, not throw)
-- [ ] Delete the "not yet supported" branch (R-10)
+- [x] Delete the "not yet supported" branch (R-10)
 
 **Done when**: `pkey.encapsulate` / `pkey.decapsulate` round-trip passes on OpenSSL 3.5.x
 and Tongsuo 8.5.0 without an OQS provider, and the reported error string is the real one.
+
+**Result (M2, Tongsuo 8.5.0 / OpenSSL 3.5.4, no OQS provider):**
+
+```
+ML-KEM-512   ct=768   ss=32  round-trip ok
+ML-KEM-768   ct=1088  ss=32  round-trip ok
+ML-KEM-1024  ct=1568  ss=32  round-trip ok
+```
+
+The probe is `defined(EVP_PKEY_OP_ENCAPSULATE) && defined(EVP_PKEY_OP_DECAPSULATE)` --
+those operation mask constants arrived with the API in 3.0, so no version number is
+involved; LibreSSL defines neither, and the module answers "not available in this
+OpenSSL build" instead of failing to link.  Sizes come from a query pass, so nothing is
+guessed for other KEMs either.
+
+Two details worth recording:
+
+- `decapsulate` with a ciphertext of the wrong length returns 0 and pushes **nothing**
+  into the error queue, so `openssl_pushresult()` would have reported "UNKNOWN ERROR".
+  `push_kem_failure()` falls back to a message naming the operation when the queue is
+  empty.  A *tampered* ciphertext of the right length is not an error at all: ML-KEM
+  defines implicit rejection and returns a different secret, which is what
+  `test_kem_decapsulate_rejects_bad_ciphertext` asserts.
+- the key kinds are checked in the binding: `encapsulate` refuses a private key (it would
+  hand back a secret the private-key holder already knows), `decapsulate` a public one.
 
 ### R-03 — `FIPS_mode()` is a silent no-op on 3.x
 
@@ -226,15 +263,36 @@ so it is neither exercised nor tested on 3.x.
 
 Pick one and make it explicit:
 
-- [ ] Option A — implement 3.x semantics: query via
+- [x] Option A — implement 3.x semantics: query via
       `EVP_default_properties_is_fips_enabled(NULL)` and report enable/disable through the
       property query + provider load; return `boolean`
 - [ ] Option B — keep it a no-op, but document it in LDoc ("no-op on OpenSSL 3.x, always
       returns false") **and** add `lu.assertEquals(select("#", openssl.FIPS_mode()), 1)`
       so the arity is pinned
-- [ ] Either way: `test/test.lua:17` must stop skipping on 3.x
+- [x] Either way: `test/test.lua:17` must stop skipping on 3.x
 
 **Done when**: the function has a documented, tested contract on both `< 3.0` and `>= 3.0`.
+
+**Result (M2):** Option A, behind one interface in `src/compat.c`
+(`ossl_fips_mode_get()` / `ossl_fips_mode_set()`), so `src/openssl.c` has no conditional
+compilation left.  The difference is real and has to be hidden somewhere: below 3.0 FIPS
+mode is a process-wide switch, from 3.0 on it is a property query (`fips=yes`) on the
+default library context, decided per operation.
+
+```
+Tongsuo 8.5.0 (no fips provider installed):
+  select("#", openssl.FIPS_mode())   -> 1
+  openssl.FIPS_mode()                -> false
+  openssl.FIPS_mode(true)            -> nil, "fips mode not supported", 252104805
+  openssl.FIPS_mode(false)           -> true
+```
+
+Enabling fails cleanly with OpenSSL's own message because `enable_fips()` returns 0 when
+no provider can satisfy the query; disabling always works.  LibreSSL has neither API, so
+the query is always `false` and the setter answers `-1` from `ossl_fips_mode_set`,
+i.e. `nil, "FIPS mode is not supported by this OpenSSL build"` rather than a failure with
+an empty error queue.  `test/0.misc.lua:testFIPSMode` covers all three shapes, and
+`test/test.lua` no longer skips on 3.x.
 
 ---
 
@@ -272,14 +330,34 @@ ctx:set_pqc_groups("ML-KEM-768")  -> nil, "Failed to set PQC KEM groups"
 ctx:set_pqc_hybrid_groups()       -> nil, "No hybrid PQC groups available"
 ```
 
-- [ ] Probe the *TLS* name, not just keygen: try `SSL_CTX_set1_groups_list` on a throwaway
+- [x] Probe the *TLS* name, not just keygen: try `SSL_CTX_set1_groups_list` on a throwaway
       ctx with the candidate name before putting it in the list
-- [ ] Fix the tables: group names `mlkem512/768/1024`, `X25519MLKEM768`,
+- [x] Fix the tables: group names `mlkem512/768/1024`, `X25519MLKEM768`,
       `SecP256r1MLKEM768`; signature names lowercase (`mldsa44`) or the accepted
       `ML-DSA-44` form, and drop the `SLH-DSA-*` spellings that no TLS API accepts
-- [ ] `pqc_sig_algs[]` / `pqc_kem_groups[]` are currently two independent `#if`-free arrays
+- [x] `pqc_sig_algs[]` / `pqc_kem_groups[]` are currently two independent `#if`-free arrays
       in `ssl_pqc.c` that can drift from OpenSSL's own name registry — derive them or add
       a test that every entry is accepted
+
+**Done (M2).**  The tables are now *candidates*, and the probe is the TLS layer itself:
+`ssl_pqc_group_accepted()` / `ssl_pqc_sigalg_accepted()` run
+`SSL_CTX_set1_groups_list()` / `SSL_CTX_set1_sigalgs_list()` on a throwaway ctx.  What
+they refuse is dropped instead of being advertised and then rejected, so a spelling this
+OpenSSL does not know costs nothing.  On Tongsuo 8.5.0 the tables now resolve to:
+
+```
+groups  MLKEM512 MLKEM768 MLKEM1024 X25519MLKEM768 SecP256r1MLKEM768
+        SecP384r1MLKEM1024 curveSM2MLKEM768
+sigalgs ML-DSA-44 ML-DSA-65 ML-DSA-87
+```
+
+`curveSM2MLKEM768` is Tongsuo's 国密 hybrid group; the `SLH-DSA-*` spellings stay in the
+candidate list because upstream OpenSSL 3.5 does have SLH-DSA (Tongsuo does not), and
+the probe keeps them out of the reported list either way.  The drift check is
+`test/8.ssl_pqc.lua:testEverythingListedIsSettable`: every name reported as available
+must be accepted by the matching setter.  A TLS 1.3 handshake restricted to one PQC group
+over a memory BIO pair (`testHandshakeWithPqcGroup`) now passes, which is the case R-02
+could not write — this is what closes R-02.
 
 **2. `get_pqc_sigalgs()` / `get_pqc_groups()` are not getters.**  Both ignore the ctx
 (`(void)ctx;`) and return the list of algorithms *available* in the provider configuration,
@@ -289,13 +367,28 @@ what callers will believe.  Consequence: the set-then-get round-trip that R-02 p
 assert does not exist.  `test/8.ssl_pqc.lua` pins the actual behaviour
 (`get_pqc_sigalgs() == list_pqc_algorithms().sigalgs`).
 
-- [ ] Either implement it with `SSL_CTX_get0_sigalgs` / `SSL_CTX_set1_groups_list` readback,
+- [x] Either implement it with `SSL_CTX_get0_sigalgs` / `SSL_CTX_set1_groups_list` readback,
       or rename to `available_pqc_sigalgs` and fix the LDoc
 
-**3. The ctx method ignores its argument.**  `openssl_ssl_ctx_is_pqc_available()` reads the
-name from stack index 1, which is `self` when the function is called as a method:
-`lua_tostring()` on the userdata yields `NULL`, so the named form is unreachable and the
-call silently answers the *general* question.  Measured:
+**Done (M2) — renamed, not read-back.**  OpenSSL offers no API to read either list off an
+`SSL_CTX`: `SSL_CTX_get0_sigalgs()` returns the *peer-supported* signature algorithms
+during a handshake, not the configured list, and there is no getter for
+groups at all (`SSL_get1_groups` is per-connection and only after a handshake).  So the
+set-then-get round-trip cannot exist, and the honest name is what the function answers:
+`ctx:available_pqc_sigalgs()` / `ctx:available_pqc_groups()`.  The old `get_pqc_*`
+names stay as aliases so nothing that already calls them breaks; the LDoc now says
+"available in this build/provider configuration", not "configured on this ctx".
+`test/8.ssl_pqc.lua:testAvailablePqcSigalgs` asserts both spellings and their meaning.
+
+- [x] Read the name from index 2 when `lua_gettop() >= 2`, and make the documented
+      `ctx:is_pqc_available("ML-DSA-44")` work; the pinned test
+      (`testCtxIsPqcAvailableIgnoresArgument`) must then flip to `assertFalse`
+
+**Done (M2).**  The method and the module function now share one argument reader: a
+name at index 2 in a method call, at index 1 when called on the `ssl` table.  The old
+pinning test is gone; `testCtxIsPqcAvailableChecksItsArgument` asserts the argument is
+honoured (unknown name -> `false`, every listed name -> `true`), and
+`testIsPqcAvailable` cross-checks the method against `ssl.is_pqc_available()`.
 
 ```
 ssl.is_pqc_available("NOT-A-REAL-PQC-ALGORITHM")      -> false   (module: correct)
@@ -337,12 +430,33 @@ Two related rough edges found in the same function:
 - `get_params({{name="size"}})` (name without a `data` placeholder) returns an empty table;
   a placeholder is required to have a buffer to fill, which is not documented.
 
-- [ ] Dereference by `data_size` instead of pushing the pointer
-- [ ] Return an error (or at least `nil, err`) for unknown parameter names instead of
+- [x] Dereference by `data_size` instead of pushing the pointer
+- [x] Return an error (or at least `nil, err`) for unknown parameter names instead of
       printing and returning `true`
-- [ ] Document that `get_params` needs a `data` placeholder
-- [ ] `test/2.kdf.lua:testKDFCTXParams` asserts the shape only (name, count) on purpose and
+- [x] Document that `get_params` needs a `data` placeholder
+- [x] `test/2.kdf.lua:testKDFCTXParams` asserts the shape only (name, count) on purpose and
       carries a note pointing here; extend it once the value is real
+
+**Done (M2).**  `param_read_int()` reads the number out of the buffer: width from
+`return_size` (falling back to `data_size`), host byte order, sign-extended for
+`OSSL_PARAM_INTEGER` only.  The adjacent `OSSL_PARAM_REAL` case had the mirror bug —
+it pushed `p->data_type`, i.e. the constant 5 or 6, instead of the double — and is
+fixed the same way.
+
+```
+lua> ctx:get_params({{name="size", data=0}})[1]
+name  size   data  -1        -- HKDF: SIZE_MAX, "output size not bounded"
+lua> ctx:set_params({{name="no-such-kdf-param", data=1}})
+nil  unknown parameter name: no-such-kdf-param
+```
+
+The stderr `Error NYI` prints are gone with it, including the two `goto done` paths that
+silently produced a truncated parameter list.  `test/2.kdf.lua:testKDFCTXParams` now
+asserts the value, not just the shape.
+
+One thing the fix does *not* change: `get_params({{name="size"}})` still returns an
+empty table, because without a `data` field there is no buffer to fill.  It is now
+documented instead of merely surprising.
 
 ### R-13 — a spawned helper that does not exist (P2)
 
@@ -353,10 +467,136 @@ callback, where LuaJIT errors are swallowed.  So the case passes without exercis
 anything.  The spawn-list sweep that produced the `NOT_A_SUITE` table in
 `test/0.suite.lua` is what surfaced it.
 
-- [ ] Either add the client half or point the test at the existing `8.bio_c.lua`
-- [ ] `test/0.suite.lua` could grow a fifth case: every `"*.lua"` string literal passed to
+- [x] Either add the client half or point the test at the existing `8.bio_c.lua`
+- [x] `test/0.suite.lua` could grow a fifth case: every `"*.lua"` string literal passed to
       `helper.spawn` in the suite must exist.  Left out of M1 on purpose because it is red
       until the item above is fixed
+
+**Done (M2).**  The test now spawns `8.ssl_uv_c.lua`, the real client half of
+`8.ssl_uv_s.lua` (`8.bio_c.lua` speaks a different protocol and would hang).  With that
+fixed, `test/0.suite.lua` gained the fifth case: every `"*.lua"` literal handed to
+`helper.spawn` must exist on disk, which is what keeps this from coming back.
+
+---
+
+## Cross-version verification of M2
+
+M2 touched C code that the 3.x targets never compile (the `#else` branches of
+`openssl_pkey_is_private()`, the pre-1.1 `bio:set_callback`), and the M1 wiring had made
+three previously-orphan suites run on those targets for the first time.  So M2 was built
+and tested against every OpenSSL on this machine:
+
+```
+                       run   ok   fail  skip    notes
+openssl_1.0  1.0.2v    220   220   0     54     no EdDSA/XEC, no PQC, no OSSL_PARAM
+openssl_1.1  1.1.1x    242   242   0     32     built no-poly1305 -> ChaCha20 skips
+openssl-3.0  3.0.19    309   309   0     6
+openssl-3.5  3.5.2     328   328   0     3     same as Tongsuo
+openssl-4.0  4.0.1     326   326   0     3     engines removed -> 2 fewer cases
+tongsuo      8.5.0     328   328   0     3     default build
+libressl     4.3.2     219   219   0     45     no EdDSA, no PQC, no OSSL_PARAM
+```
+
+Every skip names its reason and its version; no suite returns early any more.  Command:
+
+```sh
+for v in openssl_1.0 openssl_1.1 openssl-3.0 openssl-3.5 openssl-4.0 tongsuo libressl-4.3; do
+  make clean >/dev/null 2>&1
+  PKG_CONFIG_PATH=$HOME/.usr/$v/lib/pkgconfig make
+  PKG_CONFIG_PATH=$HOME/.usr/$v/lib/pkgconfig make test | grep "Ran .* tests"
+done
+```
+
+`make clean` between targets is not optional: the Makefile has no header dependency
+tracking, so a plain `make` after switching `PKG_CONFIG_PATH` relinks objects compiled
+against another OpenSSL and `dlopen` then fails with a symbol error (`EVP_MD_CTX_md_data`,
+`EVP_CIPHER_CTX_get0_cipher`).  That is a Makefile defect worth fixing in M3 (out of
+scope here, but it costs an hour every time).
+
+Three defects only older versions can show turned up while doing this:
+
+### R-14 — `pkey:is_private()` is wrong for EdDSA/XEC below 3.0 (P1)
+
+`openssl_pkey_is_private()` has a per-type switch (`EVP_PKEY_get0_RSA/DSA/DH/EC_KEY`).
+ED25519, ED448, X25519 and X448 have no case, so the function fell through to
+`ret = 0` -- for a key that had just been generated:
+
+```
+OpenSSL 1.1.1:
+  key = pkey.ctx_new("ED25519"):keygen()
+  key:is_private()   -> false
+  key:export("pem")  -> "-----BEGIN PUBLIC KEY-----..."   (the public half!)
+```
+
+`export()` decides PEM vs PUBKEY on that flag, so on 1.1.x there was **no way to export
+an EdDSA or XEC private key** at all, and `pkey.read(der, true)` of its own output gave
+`nested asn1 error`.  On 3.x `pkey_has_private()` covers it.
+
+- [x] `LUAOPENSSL_HAVE_RAWPKEY` in `private.h` (1.1.1 <= v < 3.0, not LibreSSL)
+- [x] Cases for the four key types using `EVP_PKEY_get_raw_private_key()`
+- [x] Regression: `test/eddsa.lua` / `test/xecdh.lua` round-trips now pass on 1.1.1
+
+One subtlety: 1.1.1 answers the *length* query (`..._key(pkey, NULL, &len)`) with the
+fixed size of the algorithm even for a public-only key, so `== 1` on that alone reports
+"private" for a public key.  The key has to be read into a buffer -- verified with a C
+probe (`priv read r=1`, `pub read r=0`).  The case therefore passes a 64-byte buffer,
+which covers X448 (56) and ED448 (57) as well.
+
+`EVP_PKEY_bits()` also differs: 256/456 on 3.x, 253/448 on 1.1.1, so the tests now accept
+both spellings instead of pinning one and failing the other.
+
+### R-15 — `bio:set_callback()` could never return true (P2)
+
+`BIO_set_info_callback()` is a **macro** that assigns to `((BIO *)b)->callback`; its
+"value" is the assigned function pointer.  Assigning that to an `int` and pushing it
+through `openssl_pushresult()` made the only versions that compile this (< 1.1.0, old
+LibreSSL) answer `nil, "unsupported method"`:
+
+```
+openssl 1.0.2:  bio.mem("abcd"):set_callback(function() end)  ->  nil, unsupported method
+```
+
+Now the macro is called for its effect and the result is `true` -- there is nothing that
+can fail.  `test/0.bio.lua:testSetCallback` was written to assert exactly this and is red
+on 1.0.2 before the fix, so it is the regression test.
+
+### R-16 — `cipher.get("chacha20-poly1305")` on 1.1.x (P1)
+
+1.1.1 ships the cipher (`EVP_chacha20_poly1305()`) but registers it under **no name**
+(`cipher.list()` shows only "chacha20", and `EVP_get_cipherbyname()` returns NULL), and
+its NID table has no entry for `NID_chacha20_poly1305` either -- a C probe with the same
+headers segfaults on the NULL cipher.  So the whole AEAD path was unreachable from Lua:
+
+```
+1.1.1   cipher.get("chacha20-poly1305")  -> raises "must be a string, NID number or ..."
+3.x     cipher.get("chacha20-poly1305")  -> openssl.evp_cipher
+```
+
+- [x] `LUAOPENSSL_HAVE_CHACHA20_POLY1305_FUNC` in `private.h`
+      (`1.1.0 <= v < 3.0`, not LibreSSL, not `OPENSSL_NO_CHACHA`/`NO_POLY1305`)
+- [x] `opt_cipher()` falls back to `EVP_chacha20_poly1305()` for that one name
+
+**Not covered on this machine**: the 1.1.1 here was configured `no-poly1305`
+(`OPENSSL_NO_POLY1305` in `opensslconf.h`), so `cipher.get` still raises and the 10
+ChaCha20 cases skip with "not supported on this platform" -- the correct answer for that
+build.  The fallback itself is therefore compiled nowhere on this machine and needs a
+standard 1.1.1 build to exercise it.  Do not treat "skips on 1.1.1 here" as proof that it
+works.
+
+Two test-level fixes that came with the matrix, both about AEAD usage rather than about
+the binding:
+
+- **the tag is set before decrypting.**  OpenSSL 4.0 turned "decrypt reaches final()
+  without a tag" into an error (`tag not set`, 4 cases red); 1.1.1/3.x/LibreSSL returned
+  no error, which made the plaintext comparison meaningless.  `test/chacha20.lua` now
+  does encrypt -> `EVP_CTRL_GCM_GET_TAG` -> `EVP_CTRL_GCM_SET_TAG` -> decrypt, and the
+  empty-message case additionally asserts the tag length.
+- **`2.param.lua` skips on LibreSSL.**  LibreSSL reports a version above 3.0 (4.3 reads
+  as `0x40003000`) but has no `OSSL_PARAM`, so the version check alone ran 7 cases
+  against a module that does not exist.  Same for `8.ssl.lua:testMisc`: alerts 21
+  (decryption_failed), 41 (no_certificate) and 60 (export_restriction) are SSLv3/TLS1.0
+  leftovers that OpenSSL still describes and LibreSSL dropped -- those three are now
+  asserted only where they exist.
 
 ---
 
@@ -477,8 +717,16 @@ M3 and M4 can run in parallel with M2.
 ## Appendix — verification commands
 
 ```sh
-# full suite (expect: Ran 320 ... 0 failures, 5 skipped)
+# full suite on the default build (expect: Ran 328 ... 0 failures, 3 skipped)
 make test
+
+# M2 result, one line per installed OpenSSL (see "Cross-version verification of M2")
+for v in openssl_1.0 openssl_1.1 openssl-3.0 openssl-3.5 openssl-4.0 tongsuo libressl-4.3; do
+  make clean >/dev/null 2>&1
+  PKG_CONFIG_PATH=$HOME/.usr/$v/lib/pkgconfig make >/dev/null
+  echo -n "$v: "; PKG_CONFIG_PATH=$HOME/.usr/$v/lib/pkgconfig make test |
+    grep -a "Ran .* tests" | tail -1
+done
 
 # which test files are not wired in -- now enforced by test/0.suite.lua too
 cd test && for f in *.lua; do grep -rq "$f" test.lua || echo "ORPHAN: $f"; done
@@ -496,10 +744,14 @@ luajit -e 'local o=require("openssl"); print(select("#", o.FIPS_mode()))'
 # R-11: which TLS group / sigalg spellings does this build actually accept?
 #   (C probe: SSL_CTX_set1_groups_list on "mlkem768" vs "ML-KEM-768" -> 1 vs 0)
 
-# R-12: get_params on an HKDF ctx returns a pointer cast to a double
+# R-12: get_params returns the value, not the buffer address (expect: size  -1)
 luajit -e 'local o=require("openssl"); local c=o.kdf.fetch("HKDF"):new()
   c:set_params({{name="digest",data="SHA2-256"}})
   local r=c:get_params({{name="size",data=0}}) print(r[1].name, r[1].data)'
+
+# R-14: EdDSA/XEC private key export on 1.1.x (expect: true, then BEGIN PRIVATE KEY)
+luajit -e 'local p=require("openssl").pkey local k=p.ctx_new("ED25519"):keygen()
+  print(k:is_private()) print(k:export("pem"):match("^-----BEGIN [A-Z ]+"))'
 ```
 
 ---

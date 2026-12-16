@@ -45,8 +45,18 @@ if uv then
     assert(ssl.alert_type(3) == "U")
     assert(ssl.alert_type(3, true) == "unknown")
 
-    local list = { 10, 20, 21, 22, 30, 40, 50, 60, 70, 80, 90, 100 }
-    for _, i in pairs(list) do
+    -- Alert codes every TLS implementation describes.
+    local list = { 10, 20, 22, 30, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+      70, 71, 80, 90, 100 }
+    if not helper.libressl then
+      -- 21 (decryption_failed), 41 (no_certificate) and 60 (export_restriction)
+      -- are SSLv3/TLS1.0 leftovers: OpenSSL still carries descriptions for them,
+      -- LibreSSL dropped both the codes and the strings.  Checking them only
+      -- where they exist tests the binding instead of upstream tables.
+      list[#list + 1], list[#list + 1], list[#list + 1] = 21, 41, 60
+    end
+
+    for _, i in ipairs(list) do
       assert(ssl.alert_desc(i) ~= "U", i)
       assert(ssl.alert_desc(i, true) ~= "unknown", i)
     end
@@ -92,7 +102,10 @@ if uv then
     local port = math.random(8000, 9000)
     helper.spawn(LUA, { "8.ssl_uv_s.lua", "127.0.0.1", port }, "accepting...", function()
       print("started")
-      helper.spawn(LUA, { "8.bio_uv_c.lua", "127.0.0.1", port })
+      -- Was 8.bio_uv_c.lua, a file that has never existed: the case reported ok
+      -- anyway because the spawn happens inside a libuv callback, where the
+      -- failure is swallowed (ROADMAP R-13).
+      helper.spawn(LUA, { "8.ssl_uv_c.lua", "127.0.0.1", port })
     end)
     uv.run()
   end
