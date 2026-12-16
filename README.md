@@ -2,6 +2,7 @@ lua-openssl toolkit - A free, MIT-licensed OpenSSL binding for Lua.
 
 [![CI](https://github.com/zhaozg/lua-openssl/actions/workflows/ci.yml/badge.svg)](https://github.com/zhaozg/lua-openssl/actions/workflows/ci.yml)
 [![LibreSSL](https://github.com/zhaozg/lua-openssl/actions/workflows/libressl.yml/badge.svg)](https://github.com/zhaozg/lua-openssl/actions/workflows/libressl.yml)
+[![Tongsuo](https://github.com/zhaozg/lua-openssl/actions/workflows/tongsuo.yml/badge.svg)](https://github.com/zhaozg/lua-openssl/actions/workflows/tongsuo.yml)
 [![Coverage Status](https://coveralls.io/repos/github/zhaozg/lua-openssl/badge.svg?branch=master)](https://coveralls.io/github/zhaozg/lua-openssl?branch=master)
 [![luarocks](https://img.shields.io/luarocks/v/zhaozg/openssl)](https://luarocks.org/modules/zhaozg/openssl)
 
@@ -34,7 +35,8 @@ The goal is to fully support openssl, include:
 ### Dependencies
 
 - Requires [Lua](https://www.lua.org/) 5.1/5.2/5.3/5.4 or [luajit](http://luajit.org/) 2.0/2.1.
-- Requires [OpenSSL](https://www.openssl.org/) >= 1.0.0 or [LibreSSL](https://www.libressl.org/) >= v3.3.6.
+- Requires [OpenSSL](https://www.openssl.org/) >= 1.0.0, [LibreSSL](https://www.libressl.org/) >= v3.3.6,
+or [Tongsuo](https://github.com/Tongsuo-Project/Tongsuo) >= 8.5.0.
 - On MacOS, you can install dependencies via Homebrew:
   ```bash
   brew install openssl lua

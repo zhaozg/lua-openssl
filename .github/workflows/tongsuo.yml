@@ -1,0 +1,65 @@
+name: Tongsuo
+
+# Tongsuo (https://github.com/Tongsuo-Project/Tongsuo) is a 国密 enhanced fork
+# of OpenSSL 3.x: SM2/SM3/SM4 on by default, RC2/RC4 & friends gone.  It reports
+# a stock OpenSSL version number (3.5.4 for Tongsuo 8.5.0), so nothing in the
+# C code can tell it apart by version alone -- only by probes like the
+# RC2 ctrl one in src/private.h.  Hence a dedicated job: the openssl-* matrix
+# in ci.yml would exercise the same version number twice.
+#
+# The matrix floor (8.5.0) is the version README.md declares supported.  It is a
+# policy floor, not a compile break: 8.4.0 headers syntax-check clean against
+# src/ too, so only lower it after a full build+test run there.
+
+on:
+  push:
+    branches: [ "master", "ci", "v0.x" ]
+    tags:
+      - v?[0-9].[0-9]+.[0-9]+-[0-9]+
+  pull_request:
+    # The branches below must be a subset of the branches above
+    branches: [ "master", "v0.x" ]
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel]
+        luarocks_version: [3.13.0]
+        lua_version: [luajit2.1]
+        tongsuo_version:
+        - tongsuo-8.5.0
+    env:
+      MACOSX_DEPLOYMENT_TARGET: 10.12
+      LUAROCKS: ${{ matrix.luarocks_version }}
+      LUA: ${{ matrix.lua_version }}
+      SSL: ${{ matrix.tongsuo_version }}
+      # setup_ssl.sh builds Tongsuo with no-shared
+      OPENSSL_STATIC: 1
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Setup
+      run:
+        .github/shell/setup_lua.sh && .github/shell/setup_ssl.sh
+
+    - name: Build
+      run:
+        .github/shell/build.sh
+
+    - name: Test
+      run:
+        PKG_CONFIG_PATH=$HOME/.usr/lib64/pkgconfig:$HOME/.usr/lib/pkgconfig PATH=$HOME/.usr/bin:$PATH LD_LIBRARY_PATH=$HOME/.usr/lib64:$HOME/.usr/lib make test
+
+    # Same rationale as ci.yml: compile-only, so the README snippets are checked
+    # on every matrix entry without asserting that every primitive exists.
+    - name: Check README examples
+      run:
+        PATH=$HOME/.usr/bin:$PATH make check-readme-syntax

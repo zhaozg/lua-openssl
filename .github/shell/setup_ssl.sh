@@ -24,6 +24,15 @@ libressl-*)
         SSLURL=https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/$SSL.tar.gz
         LIBRESSL=$SSL
         ;;
+tongsuo-*)
+        # Tongsuo is a 国密 (SM2/SM3/SM4) enhanced fork of OpenSSL 3.x.  Its
+        # GitHub releases only carry .asc signatures, so the sources come from
+        # the tag archive -- which unpacks into Tongsuo-<version>/ rather than
+        # $SSL/, hence SRCDIR.  Configured exactly like openssl-3.x below.
+        version="${SSL#tongsuo-}"
+        SSLURL=https://github.com/Tongsuo-Project/Tongsuo/archive/refs/tags/$version.tar.gz
+        SRCDIR=Tongsuo-$version
+        ;;
 *)
         echo $SSL where to download?
         exit 1
@@ -32,9 +41,11 @@ esac
 
 if [ ! -d "$HOME/opt/$SSL" ]; then
 	echo "Downloading... $SSLURL"
-        wget "$SSLURL" || exit 1
+        # -O keeps the local name independent of the URL layout: the Tongsuo
+        # archive is named 8.5.0.tar.gz upstream but stored as $SSL.tar.gz.
+        wget -O "$SSL.tar.gz" "$SSLURL" || exit 1
         tar -xzf "$SSL.tar.gz" || exit 1
-        cd "$SSL" || exit 1
+        cd "${SRCDIR:-$SSL}" || exit 1
         export OPENSSL_DIR=$HOME/.usr
         if [ "$RUNNER_OS" == "Linux" ]; then
                 case "$SSL" in
