@@ -7,18 +7,22 @@ loaded, and used when the underlying OpenSSL 3.x has PQC provider support
 (e.g., OQS provider).
 
 Note: Most systems will not have PQC providers installed, so these tests
-are designed to gracefully skip when PQC is not available.
+are designed to gracefully skip when PQC is not available.  "Gracefully skip"
+means lu.skip(), not an early `return`: a file that returns before defining any
+class is invisible to luaunit, so it counts as neither a pass nor a skip and
+the runner silently reports a smaller test total.
 ]]
 
 local lu = require('luaunit')
 local openssl = require('openssl')
 local pkey = openssl.pkey
+local helper = require("helper")
 
--- Helper: check if we're on OpenSSL 3.x (not LibreSSL)
+-- Helper: check if we're on OpenSSL 3.x (not LibreSSL).  Goes through the
+-- structured info table from openssl.version(), never through string matching
+-- of the version text -- see the comment at the top of helper.lua.
 local function is_openssl3()
-  local _, _, ssl_ver = openssl.version()
-  local _, _, ssl_num = openssl.version(true)
-  return ssl_num >= 0x30000000 and not ssl_ver:match("LibreSSL"), ssl_num
+  return helper.info.is_3_plus, helper.info.num
 end
 
 -- Helper: check if a specific algorithm is available for key generation
@@ -29,17 +33,26 @@ local function is_alg_available(alg_name)
 end
 
 local function is_with_pqs()
-  local ok, V = is_openssl3()
-  if ok and V >= 0x30500000  then
+  if not is_openssl3() then
+    return false
+  end
+  -- OpenSSL 3.5+ ships ML-DSA / ML-KEM / SLH-DSA in the default provider
+  if helper.version_ge(3, 5, 0) then
     return true
   end
   if openssl.provider then
     return openssl.provider.load('oqsprovider')
   end
+  return false
 end
 
 if not is_with_pqs() then
-  print("  Skipping: Not OpenSSL 3.x or without oqsprovider")
+  -- Declare a single skipping test instead of returning silently: that keeps
+  -- the whole file visible in the count.
+  TestPQCGate = {}
+  function TestPQCGate:test_pqc_provider_available()
+    lu.skip("PQC tests need OpenSSL >= 3.5 or an oqsprovider that can be loaded")
+  end
   return
 end
 
@@ -75,13 +88,12 @@ end
 
 function TestPQCDetection:test_provider_module_available()
   -- Provider module should be available on OpenSSL 3.x
-  if is_openssl3() then
-    lu.assertNotNil(openssl.provider, "Provider module should exist on OpenSSL 3.x")
-    if openssl.provider and not openssl.provider._error then
-      print("  Provider module is functional")
-    end
-  else
-    print("  Skipping: Not OpenSSL 3.x")
+  if not is_openssl3() then
+    lu.skip("provider module requires OpenSSL 3.x")
+  end
+  lu.assertNotNil(openssl.provider, "Provider module should exist on OpenSSL 3.x")
+  if openssl.provider and not openssl.provider._error then
+    print("  Provider module is functional")
   end
 end
 
@@ -260,13 +272,11 @@ TestPQCProvider = {}
 function TestPQCProvider:test_load_oqs_provider()
   -- Try to load OQS provider if available
   if not is_openssl3() then
-    print("  Skipping: Requires OpenSSL 3.x")
-    return
+    lu.skip("loading a provider requires OpenSSL 3.x")
   end
 
   if not openssl.provider or openssl.provider._error then
-    print("  Skipping: Provider module not available")
-    return
+    lu.skip("provider module is not available in this build")
   end
 
   -- Try to load OQS provider (may not be installed)
@@ -287,7 +297,7 @@ function TestPQCProvider:test_load_oqs_provider()
     -- Clean up
     prov:unload()
   else
-    print("  OQS provider not available (install liboqs and OQS provider to test)")
+    lu.skip(string.format("oqsprovider not loadable (%s); install liboqs + oqsprovider to test this", tostring(err)))
   end
 end
 
@@ -360,23 +370,30 @@ function TestPQCKEM:test_kem_encapsulate_decapsulate()
   local pub = pkey.get_public(key)
   lu.assertNotNil(pub, "Should get public key")
 
-  -- Encapsulate: create a shared secret with the public key
+  -- Encapsulate: create a shared secret with the public key.
+  -- On failure the C side returns (nil, message, code), so the second value is
+  -- the message there and the shared secret on success.
   local ct, ss1 = pkey.encapsulate(pub)
-  if ct then
-    lu.assertTrue(#ct > 0, "Ciphertext should not be empty")
-    print(string.format("  %s encapsulate: ct=%d bytes, ss=%d bytes",
-      self.kem_alg, #ct, #ss1 or 0))
-
-    -- Decapsulate: recover the shared secret with the private key
-    if ss1 and #ss1 > 0 then
-      local ss2 = pkey.decapsulate(key, ct)
-      lu.assertNotNil(ss2, "Should decapsulate shared secret")
-      lu.assertEquals(ss1, ss2, "Shared secrets should match")
-      print(string.format("  %s encapsulate/decapsulate round-trip passed", self.kem_alg))
-    end
-  else
-    print(string.format("  %s encapsulate not yet supported (KEM API may need provider update)", self.kem_alg))
+  if not ct then
+    -- Until src/pkey/kem.c is fixed (ROADMAP R-01: it calls
+    -- EVP_PKEY_encrypt_init, which does not exist for KEM key types) report
+    -- this as a skip rather than an empty success.  M2 turns this into a hard
+    -- assertion once the implementation uses EVP_PKEY_encapsulate.
+    lu.skip(string.format("%s encapsulate is not implemented yet: %s",
+      self.kem_alg, tostring(ss1)))
   end
+
+  lu.assertTrue(#ct > 0, "Ciphertext should not be empty")
+  lu.assertNotNil(ss1, "encapsulate should also return the shared secret")
+  lu.assertTrue(#ss1 > 0, "Shared secret should not be empty")
+  print(string.format("  %s encapsulate: ct=%d bytes, ss=%d bytes",
+    self.kem_alg, #ct, #ss1))
+
+  -- Decapsulate: recover the shared secret with the private key
+  local ss2, decapsulate_error = pkey.decapsulate(key, ct)
+  lu.assertNotNil(ss2, "Should decapsulate shared secret: " .. tostring(decapsulate_error))
+  lu.assertEquals(ss1, ss2, "Shared secrets should match")
+  print(string.format("  %s encapsulate/decapsulate round-trip passed", self.kem_alg))
 end
 
 function TestPQCKEM:test_kem_key_export_import()
@@ -404,11 +421,16 @@ function TestPQCKEM:test_kem_key_export_import()
 
   -- Test with re-imported keys
   local ct, ss1 = pkey.encapsulate(pub2)
-  if ct and ss1 and #ss1 > 0 then
-    local ss2 = pkey.decapsulate(key2, ct)
-    lu.assertNotNil(ss2, "Should decapsulate with re-imported key")
-    lu.assertEquals(ss1, ss2, "Shared secrets should match after re-import")
-    print(string.format("  %s KEM export/import round-trip passed", self.kem_alg))
+  if not ct then
+    lu.skip(string.format("%s encapsulate is not implemented yet: %s",
+      self.kem_alg, tostring(ss1)))
   end
+  lu.assertNotNil(ss1, "encapsulate should return the shared secret")
+  lu.assertTrue(#ss1 > 0, "Shared secret should not be empty")
+
+  local ss2, decapsulate_error = pkey.decapsulate(key2, ct)
+  lu.assertNotNil(ss2, "Should decapsulate with re-imported key: " .. tostring(decapsulate_error))
+  lu.assertEquals(ss1, ss2, "Shared secrets should match after re-import")
+  print(string.format("  %s KEM export/import round-trip passed", self.kem_alg))
 end
 

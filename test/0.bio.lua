@@ -125,3 +125,19 @@ function TestBIO:testNull()
   assert(n:read() == nil)
   n:close()
 end
+
+-- bio:set_callback is registered only for OpenSSL < 1.1.0 (or old LibreSSL),
+-- see the #if around openssl_bio_set_callback in bio.c.  On anything newer the
+-- method does not exist, so the only honest thing to assert there is that fact;
+-- the happy path only runs on the legacy matrix (openssl-1.0.2u).
+function TestBIO:testSetCallback()
+  local m = bio.mem("abcd")
+
+  if not m.set_callback then
+    lu.skip("bio:set_callback is only built for OpenSSL < 1.1.0")
+  end
+
+  -- the C helper installs its own info callback and ignores the Lua closure;
+  -- what a caller can rely on is the boolean result
+  lu.assertTrue(m:set_callback(function() end))
+end

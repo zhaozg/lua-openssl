@@ -270,4 +270,12 @@ function TestXECDH:testX25519Deterministic()
   lu.assertEquals(secret2, secret3)
 end
 
-os.exit(lu.LuaUnit.run())
+-- Standalone entry point kept for `lua xecdh.lua`, but only when this file is the
+-- script being run.  test/test.lua dofile()s it, and an unconditional
+-- os.exit(lu.LuaUnit.run()) here runs the suite on the spot and kills the
+-- process before the rest of the suites are even loaded.
+if arg and arg[0] and arg[0]:match("^xecdh%.lua$") then
+  os.exit(lu.LuaUnit.run())
+end
+
+return TestXECDH

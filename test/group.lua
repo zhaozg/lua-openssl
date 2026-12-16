@@ -242,3 +242,51 @@ function TestGroup:testGenerateKey()
   lu.assertNotNil(key)
   lu.assertEquals(type(key), 'userdata')
 end
+
+-- group.point_add / point_dbl / point_mul / point_invert had no caller in the
+-- whole suite although all four are registered in group.c.  They are also the
+-- plain-C entry points next to the point.add/dbl/mul/invert method variants in
+-- point.c, so the group-level spelling is what used to be untested.
+function TestGroup:testPointAddDblMul()
+  local g = self.p256
+  local point = openssl.ec.point
+  local G = g:generator()
+  lu.assertNotNil(G)
+
+  -- 2G computed two ways must agree
+  local dbl = g:point_dbl(G)
+  local added = g:point_add(G, G)
+  lu.assertNotNil(dbl)
+  lu.assertNotNil(added)
+  lu.assertTrue(point.equal(g, dbl, added), "point_dbl(G) ~= point_add(G, G)")
+
+  -- 3G = 2G + G = point_mul(G, 3)
+  local three_add = g:point_add(dbl, G)
+  local three_mul = g:point_mul(G, 3)
+  lu.assertNotNil(three_mul)
+  lu.assertTrue(point.equal(g, three_add, three_mul), "point_mul(G, 3) ~= point_add(2G, G)")
+
+  -- scalar as a number and as a bn must be the same thing
+  local three_bn = g:point_mul(G, bn.number(3))
+  lu.assertTrue(point.equal(g, three_mul, three_bn), "point_mul() differs for number and bn scalars")
+
+  -- 0 * G and 1 * G
+  lu.assertTrue(g:is_at_infinity(g:point_mul(G, 0)))
+  lu.assertTrue(point.equal(g, g:point_mul(G, 1), G))
+end
+
+function TestGroup:testPointInvert()
+  local g = self.p256
+  local point = openssl.ec.point
+  local dbl = g:point_dbl(g:generator())
+
+  -- invert() works in place and returns the same object
+  local neg = g:point_invert(g:point_dup(dbl))
+  lu.assertNotNil(neg)
+  lu.assertFalse(point.equal(g, dbl, neg), "P and -P should not be equal")
+
+  -- P + (-P) is the point at infinity
+  local sum = g:point_add(dbl, neg)
+  lu.assertNotNil(sum)
+  lu.assertTrue(g:is_at_infinity(sum), "P + (-P) should be the point at infinity")
+end

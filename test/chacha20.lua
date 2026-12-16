@@ -258,4 +258,12 @@ function TestChaCha20Poly1305:testNonceSize()
   lu.assertEquals(info.iv_length, 12) -- 96-bit nonce is standard
 end
 
-os.exit(lu.LuaUnit.run())
+-- Standalone entry point kept for `lua chacha20.lua`, but only when this file is the
+-- script being run.  test/test.lua dofile()s it, and an unconditional
+-- os.exit(lu.LuaUnit.run()) here runs the suite on the spot and kills the
+-- process before the rest of the suites are even loaded.
+if arg and arg[0] and arg[0]:match("^chacha20%.lua$") then
+  os.exit(lu.LuaUnit.run())
+end
+
+return TestChaCha20Poly1305

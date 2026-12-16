@@ -281,4 +281,12 @@ function TestEdDSA:testEd25519MultipleSignatures()
   assert(not pkey.verify(key, messages[1], signatures[2]))
 end
 
-os.exit(lu.LuaUnit.run())
+-- Standalone entry point kept for `lua eddsa.lua`, but only when this file is the
+-- script being run.  test/test.lua dofile()s it, and an unconditional
+-- os.exit(lu.LuaUnit.run()) here runs the suite on the spot and kills the
+-- process before the rest of the suites are even loaded.
+if arg and arg[0] and arg[0]:match("^eddsa%.lua$") then
+  os.exit(lu.LuaUnit.run())
+end
+
+return TestEdDSA
