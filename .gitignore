@@ -48,3 +48,7 @@ _codeql_detected_source_root
 
 #build directory
 build/
+
+# Makefile stamp: the compiler command line, so switching OpenSSL/Lua or the
+# warning set rebuilds every object without a make clean
+.build_flags

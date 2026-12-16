@@ -151,6 +151,10 @@ WARN		 = -Wall
 WARN_MOST	 = $(WARN) -W -Waggregate-return -Wcast-align -Wmissing-prototypes \
 		   -Wnested-externs -Wshadow -Wwrite-strings -pedantic
 CFLAGS		+= $(WARN_MIN) -Ideps -Ideps/lua-compat/c-api -Ideps/auxiliar
+# -MMD -MP writes a .d next to each object listing the headers it read, so
+# editing src/private.h rebuilds whatever includes it.  Without this a header
+# change needed `make clean`: objects were only ordered against their .c file.
+CFLAGS		+= -MMD -MP
 
 OBJS=src/asn1.o deps/auxiliar/auxiliar.o src/bio.o src/cipher.o src/cms.o src/compat.o \
      src/crl.o src/csr.o src/dh.o src/digest.o src/dsa.o src/ec.o src/engine.o         \
@@ -164,7 +168,7 @@ OBJS=src/asn1.o deps/auxiliar/auxiliar.o src/bio.o src/cipher.o src/cms.o src/co
 	check check-readme check-readme-syntax
 
 .c.o:
-	$(CC) $(CFLAGS) -c -o $@ $?
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 all: $T.so
 	@echo "Target system: "$(SYS)
@@ -182,6 +186,24 @@ lib$T.a: $(OBJS)
 src/pkey.o: src/pkey.c src/pkey/core.c src/pkey/engine.c src/pkey/read.c src/pkey/sign.c \
             src/pkey/derive.c src/pkey/new.c src/pkey/seal.c src/pkey/sm2.c src/pkey/kem.c
 	$(CC) $(CFLAGS) -c -o $@ src/pkey.c
+
+# Rebuild every object when the compiler command line changes.  This removes the
+# need to run `make clean` between targets: after switching PKG_CONFIG_PATH to
+# another OpenSSL a plain `make` kept the old objects, the module then failed at
+# dlopen with a missing symbol (EVP_MD_CTX_md_data, EVP_CIPHER_CTX_get0_cipher),
+# and only `make clean` cured it.  The stamp stores the flag line itself, so any
+# change to CC/CFLAGS -- another OpenSSL, another Lua, another warning set --
+# invalidates all objects, while a plain `make` in between rebuilds nothing.
+FLAGS_STAMP := .build_flags
+.PHONY: FORCE
+FORCE:
+$(FLAGS_STAMP): FORCE
+	@echo '$(CC) $(CFLAGS)' > $@.tmp
+	@cmp -s $@.tmp $@ || { mv $@.tmp $@; echo "build flags changed, rebuilding all objects"; }
+	@rm -f $@.tmp
+$(OBJS): $(FLAGS_STAMP)
+
+-include $(OBJS:.o=.d)
 
 install: all
 	mkdir -p $(LUA_LIBDIR)
@@ -266,7 +288,7 @@ ifneq (, $(findstring linux, $(SYS)))
 endif
 
 clean:
-	rm -rf $T.* lib$T.a $(OBJS) src/*.g* doc/
+	rm -rf $T.* lib$T.a $(OBJS) $(OBJS:.o=.d) $(FLAGS_STAMP) src/*.g* doc/
 	$(RM) -r test/__cache
 
 # vim: ts=8 sw=8 noet
