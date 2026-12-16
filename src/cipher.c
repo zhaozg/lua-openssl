@@ -905,7 +905,9 @@ static int openssl_cipher_ctx_ctrl(lua_State *L)
   /* NOTE: libressl 4.0.0 without EVP_CTRL_SET_KEY_LENGTH */
   case EVP_CTRL_SET_KEY_LENGTH:
 #endif
+#ifdef LUAOPENSSL_HAVE_RC2_CTRL
   case EVP_CTRL_SET_RC2_KEY_BITS:
+#endif
   case EVP_CTRL_SET_RC5_ROUNDS:
   case EVP_CTRL_GCM_SET_IVLEN:  // EVP_CTRL_CCM_SET_IVLEN
     arg = luaL_checkint(L, 3);
@@ -923,7 +925,9 @@ static int openssl_cipher_ctx_ctrl(lua_State *L)
     ret = openssl_pushresult(L, ret);
     break;
   }
+#ifdef LUAOPENSSL_HAVE_RC2_CTRL
   case EVP_CTRL_GET_RC2_KEY_BITS:
+#endif
   case EVP_CTRL_GET_RC5_ROUNDS:
     ret = EVP_CIPHER_CTX_ctrl(ctx, type, 0, &arg);
     if (ret == 1) {
@@ -1045,8 +1049,10 @@ static LuaL_Enumeration evp_ctrls_code[] = {
 #if defined(EVP_CTRL_SET_KEY_LENGTH)
   { "EVP_CTRL_SET_KEY_LENGTH",                EVP_CTRL_SET_KEY_LENGTH                },
 #endif
+#ifdef LUAOPENSSL_HAVE_RC2_CTRL
   { "EVP_CTRL_GET_RC2_KEY_BITS",              EVP_CTRL_GET_RC2_KEY_BITS              },
   { "EVP_CTRL_SET_RC2_KEY_BITS",              EVP_CTRL_SET_RC2_KEY_BITS              },
+#endif
   { "EVP_CTRL_GET_RC5_ROUNDS",                EVP_CTRL_GET_RC5_ROUNDS                },
   { "EVP_CTRL_SET_RC5_ROUNDS",                EVP_CTRL_SET_RC5_ROUNDS                },
   { "EVP_CTRL_RAND_KEY",                      EVP_CTRL_RAND_KEY                      },
