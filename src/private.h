@@ -195,6 +195,16 @@ int ossl_rt_matches_build(void);
 #define OPENSSL_SUPPORT_SM2
 #endif
 
+/* EVP_CTRL_{GET,SET}_RC2_KEY_BITS only make sense where RC2 exists. Checking
+ * both the feature macro and the constant itself: a stock `no-rc2` OpenSSL
+ * still ships the values in evp.h, whereas Tongsuo drops the cipher together
+ * with the two ctrl values, so the constant's presence is the only signal
+ * that holds for every implementation. */
+#if !defined(OPENSSL_NO_RC2) && defined(EVP_CTRL_GET_RC2_KEY_BITS) \
+  && defined(EVP_CTRL_SET_RC2_KEY_BITS)
+#define LUAOPENSSL_HAVE_RC2_CTRL
+#endif
+
 #define PUSH_BN(x)                                      \
   *(void **)(lua_newuserdata(L, sizeof(void *))) = (x); \
   luaL_getmetatable(L,"openssl.bn");                    \
