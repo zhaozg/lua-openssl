@@ -21,8 +21,8 @@ observed output is quoted verbatim.
 | R-02 | `ssl_pqc.c` module has zero test coverage | P0 | `src/ssl_pqc.c` | M1 + M2 |
 | R-03 | `openssl.FIPS_mode()` returns 0 values on 3.x and is skipped by the suite | P0 | `src/openssl.c` | M2 done |
 | R-04 | Four test files are never executed by `test/test.lua` | P1 | `test/` | M1 |
-| R-05 | No minimum-version gate anywhere | P1 | `src/private.h`, tests | M3 |
-| R-06 | Tongsuo cannot be identified at runtime; no `features` table | P1 | `src/openssl.c`, `README.md` | M3 |
+| R-05 | No minimum-version gate anywhere | P1 | `src/private.h`, tests | M3 done |
+| R-06 | Tongsuo cannot be identified at runtime; no `features` table | P1 | `src/openssl.c`, `README.md` | M3 done |
 | R-07 | SM3/SM4 and the absent-weak-algorithm contract untested | P1 | `test/`, `src/cipher.c` | M4 |
 | R-08 | Small untested surfaces + one assertion-free test body | P2 | various | M1 |
 | R-09 | Tongsuo CI job thin: 1 Lua, 2 OS, no sanitizers, no coveralls | P2 | `.github/` | M4 |
@@ -43,6 +43,11 @@ make test               266           320           328           220..328
 successes / failures    266 / 0       320 / 0       328 / 0       0 failures anywhere
 skipped                 0 (orphans)   none          3             3..54, all named
 test/*.lua              67 files      69 files      69 files      69 files
+
+                        after M3 (8 builds, incl. the LibreSSL 3.3.6 floor)
+make test               216..332        (4 cases added to every target, none removed)
+successes / failures    0 failures anywhere
+skipped                 3..54, all named, unchanged from M2
 ```
 
 Before M1 the suite reported zero skips because every "skip" was spelled
@@ -514,6 +519,18 @@ against another OpenSSL and `dlopen` then fails with a symbol error (`EVP_MD_CTX
 `EVP_CIPHER_CTX_get0_cipher`).  That is a Makefile defect worth fixing in M3 (out of
 scope here, but it costs an hour every time).
 
+**Fixed in M3** (the loop above still works unchanged): `CFLAGS` gained `-MMD -MP` with
+`-include $(OBJS:.o=.d)`, and a `.build_flags` stamp holding the compiler command line is a
+prerequisite of every object, so switching OpenSSL, Lua or the warning set rebuilds
+everything by itself.  A plain `make` in between rebuilds nothing.  The suffix rule was
+also wrong: it passed `$?` (every out-of-date prerequisite) to the compiler instead of
+`$<` (the implied `.c`), which only stayed invisible while an object had exactly one
+prerequisite — adding the stamp put `.build_flags` on the `cc` command line.
+
+Verified: `make` twice in a row compiles 0 files; `PKG_CONFIG_PATH=… make` after building
+against another OpenSSL recompiles all 39 objects and the module reports the new version;
+`touch src/private.h` recompiles 39; `make clean` removes the `.d` files and the stamp.
+
 Three defects only older versions can show turned up while doing this:
 
 ### R-14 — `pkey:is_private()` is wrong for EdDSA/XEC below 3.0 (P1)
@@ -693,19 +710,77 @@ OpenSSL_version_num()                       -> 0x30500040
 Only the `openssl` CLI prints the extra `Tongsuo 8.5.0` line. Consequence: assertions like
 "Tongsuo must not have RC2 but must have SM4" cannot currently be written.
 
-- [ ] Add `info.tongsuo` (boolean) or an `openssl.features` table built from **probes**,
+- [x] Add `info.tongsuo` (boolean) or an `openssl.features` table built from **probes**,
       consistent with the `LUAOPENSSL_HAVE_*` approach in `src/private.h`
-- [ ] Probe basis (all cheap, all already used elsewhere in the tree):
-      `OBJ_txt2nid("SM2") != NID_undef`, `EVP_get_cipherbyname("sm4-ecb") != NULL`,
-      `EVP_get_digestbyname("sm3") != NULL`, and the presence/absence of the RC2 ctrl
-      values already detected in `private.h`
-- [ ] Document the new fields in `README.md` next to the existing `info` example
-- [ ] `test/0.version.lua`: assert the types of the new fields, and that `kind` stays
+- [x] Probe basis: Tongsuo's own `OpenSSL_version()` info type
+      (`TONGSUO_VERSION`, value `"Tongsuo 8.5.0"`) — the proposed SM2/SM3/SM4/RC2
+      heuristic was measured and **rejected**, see "Result (M3)" below
+- [x] `openssl.features()` — the probe table for algorithm availability
+      (`sm2`, `sm3`, `sm4`, `rc2`, `rc4`)
+- [x] Document the new fields in `README.md` next to the existing `info` example
+- [x] `test/0.version.lua`: assert the types of the new fields, and that `kind` stays
       `"OpenSSL"` on Tongsuo (it reports the upstream string, which is correct and should
       not be "fixed")
 
 **Done when**: a test can branch on `info.tongsuo` instead of on `helper.libressl`-style
 heuristics, and `README.md` documents it.
+
+**Result (M3)**:
+
+`src/compat.c` gained five probes, declared in `private.h` with the rest of the runtime
+capability macros:
+
+```
+ossl_rt_tongsuo_text()  OpenSSL_version(TONGSUO_VERSION) when it starts with "Tongsuo"
+ossl_rt_is_tongsuo()    the above != NULL
+ossl_rt_has_cipher()    EVP_get_cipherbyname(name) != NULL
+ossl_rt_has_digest()    EVP_get_digestbyname(name) != NULL
+ossl_rt_has_object()    OBJ_txt2nid(name) != NID_undef
+```
+
+`openssl.version()` now also returns `info.tongsuo` (boolean), `info.tongsuo_text`
+(`"Tongsuo 8.5.0"`, nil elsewhere) and, from R-05, `info.floor` / `info.floor_text`.
+`openssl.features()` returns `{ sm2, sm3, sm4, rc2, rc4 }`, each a probe of the loaded
+library rather than a version comparison, so `--no-rc2`, an unloaded provider and
+Tongsuo dropping RC2 are all described correctly.
+
+**The heuristic in the original bullet does not work.**  Measured with a C probe against
+every library on this machine:
+
+```
+build            OBJ_txt2nid   sm3  sm4-ecb  rc2-ecb  rc4  sm4-gcm
+openssl 1.0.2v        -        1      1        0      0      0
+openssl 1.1.1x       1172      1      1        0      0      0
+openssl 3.0.19       1172      1      1        1      1      0
+openssl 3.5.2        1172      1      1        1      1      0
+openssl 4.0.1        1172      1      1        1      1      0
+libressl 4.3.2        0        1      1        1      1      0
+tongsuo 8.5.0        1172      1      1        0      1      1
+```
+
+`SM2 && SM3 && SM4 && !RC2` is true for this tree's 1.1.1 and 1.0.2 builds as well (both
+were configured `no-rc2`), so the heuristic would have labelled them Tongsuo.  Stock
+OpenSSL ships SM2/SM3/SM4 since 1.1.1 — there is nothing 国密-specific left in that set.
+The only thing that separates the square is `sm4-gcm`, which is a coincidence, not a
+contract.
+
+What does hold is the info type Tongsuo adds to `OpenSSL_version()`, and every other
+implementation answers it with the documented "not available":
+
+```
+OpenSSL_version(TONGSUO_VERSION)          (= type 11)
+  1.1.1, 3.0, 3.5, 4.0, LibreSSL 4.3.2  ->  "not available"
+  Tongsuo 8.5.0                         ->  "Tongsuo 8.5.0"
+```
+
+Upstream headers do not name the constant, so `private.h` spells the number 11 there
+(`LUAOPENSSL_TONGSUO_INFO_TYPE`), and `LUAOPENSSL_HAVE_OPENSSL_VERSION_INFO` gates the
+call because `OpenSSL_version(int)` arrived in 1.1.0 — 1.0.x only has `SSLeay_version()`
+and can never be Tongsuo.  No `#if OPENSSL_VERSION_NUMBER` outside `private.h`.
+
+One deliberate non-change: `info.kind` stays `"OpenSSL"` on Tongsuo.  That is what the
+library reports about itself, scripts branch on it, and `0.version.lua` now asserts it so
+nobody "fixes" it later.  `info.tongsuo` is the field to branch on.
 
 ### R-05 — No minimum-version gate
 
@@ -720,11 +795,85 @@ policy decision:
 - [ ] Option A — raise the floor to 3.0: `#if OPENSSL_VERSION_NUMBER < 0x30000000L` +
       `#error` at the top of `src/private.h`, drop 1.0.2u/1.1.1w from both matrices, and
       add `lu.assertTrue(info.is_3_plus, "master requires OpenSSL >= 3.0")`
-- [ ] Option B — keep 1.x supported: state the floor in `README.md`, keep the matrix, and
+      — **not taken**: 1.0.2/1.1.1 stay supported (embedded, nginx/OpenResty, old distros)
+- [x] Option B — keep 1.x supported: state the floor in `README.md`, keep the matrix, and
       add a test that at least asserts the *declared* floor rather than the tautology
 
 **Done when**: the declared support floor (README) and the enforced floor (compile-time or
 test-time) are the same number, and the CI matrix matches it.
+
+**Result (M3)** — Option B, floor = OpenSSL 1.0.2 / LibreSSL 3.3.6 / Tongsuo 8.5.0:
+
+| where | what |
+|-------|------|
+| `README.md` § "Support floor" | the three numbers, and what enforcing them means |
+| `src/private.h` | `LUAOPENSSL_FLOOR_MAJOR/MINOR/PATCH/TEXT` + two `#error`s |
+| `openssl.version()` | `info.floor` (packed like `info.num`) and `info.floor_text` |
+| `test/0.version.lua` | `testSupportFloorIsMet`, `testFloorIsTheDocumentedNumber` |
+| `ci.yml` | lowest entry is `openssl-1.0.2u` — the floor |
+| `libressl.yml` | lowest entry is now `libressl-3.3.6` (added in M3) |
+| `tongsuo.yml` | `tongsuo-8.5.0`, already the floor |
+
+The declared floor moved from 1.0.0 to **1.0.2**: 1.0.0/1.0.1 are a decade end-of-life, no
+CI job has ever built them, and the 1.0.x-only code paths in the tree are written against
+1.0.2.  Moving the claim to the number that is actually built is the point of the item;
+supporting 1.0.0 again would mean building it.
+
+Enforcement is in two places because a compile-time check cannot see the case that
+matters most — new headers over an old `libcrypto`:
+
+```
+src/private.h   #if ... < 0x10002000L   ->  #error "lua-openssl requires OpenSSL >= 1.0.2
+                                             (README.md, Support floor)"
+test/0.version.lua   openssl.version_ge(DECLARED_FLOOR) and openssl.version_ge(info.floor)
+                     + info.floor / info.floor_text must equal the README numbers
+```
+
+The `#error` was verified by temporarily raising the gate to 2.0.0 and building against
+1.0.2v (`src/private.h:230:3: error: "lua-openssl requires OpenSSL >= 1.0.2 ..."`), then
+restored.
+
+`testSupportFloorIsMet` replaces the tautology the item complained about; the old
+`is_3_plus == (num >= 0x30000000 and not libressl)` assertion stays, but is now labelled
+a definition check and got a LibreSSL case (`libressl = true` ⇒ `is_3_plus = false` even
+at major 4), which is the part that could actually be broken by a "fix".
+
+LibreSSL 3.3.6 was built here from `libressl/portable` v3.3.6 to check the new matrix
+entry before adding it: 216 ran, 216 ok, 0 failed, 54 skipped (`libcrypto`/libssl 3.3.6,
+luajit2.1, macOS).  It is the oldest LibreSSL the tree has ever been built against, and
+the only one that produced a `src/private.h` warning-free build with no new skips.
+
+---
+
+## Cross-version verification of M3
+
+Same loop as M2, plus the LibreSSL floor that R-05 added to the matrix:
+
+```
+                       run   ok   fail  skip
+openssl_1.0  1.0.2v    224   224   0     54
+openssl_1.1  1.1.1x    246   246   0     32
+openssl-3.0  3.0.19    313   313   0     6
+openssl-3.5  3.5.2     332   332   0     3
+openssl-4.0  4.0.1     330   330   0     3
+tongsuo      8.5.0     332   332   0     3
+libressl     4.3.2     223   223   0     45
+libressl     3.3.6     216   216   0     54      <- new matrix floor, built from source
+```
+
+Every count moved by exactly +4 and by the same 4 on all eight targets, which is what the
+four new cases in `0.version.lua` are: `testSupportFloorIsMet`,
+`testFloorIsTheDocumentedNumber`, `testTongsuoIdentity`, `testFeaturesProbeTheLibrary`.
+No skip changed, nothing else moved.
+
+`testFeaturesProbeTheLibrary` cross-checks each probe against the accessor the user would
+otherwise call (`features.sm4` vs `cipher.get("sm4-ecb")`, `features.sm2` vs
+`asn1.txt2nid("SM2")`, …) and asserts the 国密 contract on Tongsuo: SM2/SM3/SM4 present,
+RC2 absent.  That is the assertion R-06 said could not be written before.
+
+`make check-readme` runs the three new README snippets (floor assert, `info.tongsuo`,
+`features()`); the floor snippet needs its own `require("openssl")` because README blocks
+later in the file normally rely on the global set by the first example.
 
 ---
 
@@ -775,8 +924,8 @@ Current state:
 
 ```
 M1  R-04, R-02, R-08, R-10        DONE — test-only, 266 -> 320 run (325 collected)
-M2  R-01, R-03, R-11              C changes; M1's tests now make each fix provable
-M3  R-06, R-05                    contract work: runtime detection + version floor
+M2  R-01, R-03, R-11              DONE — C changes; M1's tests make each fix provable
+M3  R-06, R-05                    DONE — runtime detection + version floor, 8 builds
 M4  R-07, R-09                    国密 parity + CI depth
 any R-12, R-13                    independent, small, can go with any milestone
 ```
@@ -828,6 +977,17 @@ luajit -e 'local o=require("openssl"); local c=o.kdf.fetch("HKDF"):new()
 # R-14: EdDSA/XEC private key export on 1.1.x (expect: true, then BEGIN PRIVATE KEY)
 luajit -e 'local p=require("openssl").pkey local k=p.ctx_new("ED25519"):keygen()
   print(k:is_private()) print(k:export("pem"):match("^-----BEGIN [A-Z ]+"))'
+
+# R-06: Tongsuo identity and the feature probes (expect: false/true per build;
+# on Tongsuo "tongsuo=true, rc2=false, sm4=true")
+luajit -e 'local o=require("openssl"); local i=select(4, o.version())
+  print(i.tongsuo, i.tongsuo_text) local f=o.features()
+  print(f.sm2, f.sm3, f.sm4, f.rc2, f.rc4)'
+
+# R-05: the floor this build carries (expect: floor == num for the oldest
+# entry of the matrix, e.g. "OpenSSL 1.0.2" on 1.0.2u)
+luajit -e 'local o=require("openssl"); local i=select(4, o.version())
+  print(i.num >= i.floor, i.floor_text, o.version_ge(i.floor))'
 
 # R-17: the DTLS pair that deadlocked under LibreSSL.  Run it under a timeout:
 # before the fix the client stops after its first "." and never exits.

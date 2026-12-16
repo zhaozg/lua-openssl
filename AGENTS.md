@@ -23,7 +23,7 @@ Your core responsibility: **Gradually modernize, secure, and document this under
 
 ### Project Status
 - **Nature**: Lua bindings for OpenSSL/LibreSSL, C extension library
-- **Current Mainline**: Supports OpenSSL >= 1.0.0 (including 1.0.x, 1.1.x, 3.x), LibreSSL >= v3.3.6, and Tongsuo >= 8.5.0
+- **Current Mainline**: Supports OpenSSL >= 1.0.2 (including 1.0.x, 1.1.x, 3.x), LibreSSL >= 3.3.6, and Tongsuo >= 8.5.0 — the support floor is spelled in `src/private.h` (`LUAOPENSSL_FLOOR_*`), enforced by `#error`, and stated in README.md
 - **User Profile**: Embedded systems, Nginx/OpenResty, high-performance gateways, financial payment systems
 - **Core Constraints**:
   - **ABI Compatibility**: Lua 5.1/5.2/5.3/5.4 + LuaJIT
@@ -73,7 +73,7 @@ project/
 
 | Aspect | Previous Assumption | Actual Reality |
 |--------|-------------------|---------------|
-| **OpenSSL Support** | 1.1.1 / 3.0 / 3.1 / 3.2 | >= 1.0.0 (including 1.0.x, 1.1.x, 3.x) |
+| **OpenSSL Support** | 1.1.1 / 3.0 / 3.1 / 3.2 | >= 1.0.2 (including 1.0.x, 1.1.x, 3.x) |
 | **LibreSSL Support** | 3.x | >= v3.3.6 |
 | **Tongsuo Support** | — | >= 8.5.0 (国密 fork of OpenSSL 3.x; reports an OpenSSL version number, so probe headers, not versions) |
 | **Module Structure** | Each module compiles separately | Single `openssl.so` binary |

@@ -16,6 +16,10 @@ jobs:
         luarocks_version: [3.13.0]
         lua_version: [luajit2.1]
         openssl_version:
+        # The first entry is the support floor declared in README.md ("Support
+        # floor") and enforced by the #error in src/private.h; keep it first so
+        # the declared floor and what CI builds stay the same number.
+        - libressl-3.3.6
         - libressl-3.8.4
         - libressl-3.9.2
         - libressl-4.1.2

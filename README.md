@@ -35,7 +35,7 @@ The goal is to fully support openssl, include:
 ### Dependencies
 
 - Requires [Lua](https://www.lua.org/) 5.1/5.2/5.3/5.4 or [luajit](http://luajit.org/) 2.0/2.1.
-- Requires [OpenSSL](https://www.openssl.org/) >= 1.0.0, [LibreSSL](https://www.libressl.org/) >= v3.3.6,
+- Requires [OpenSSL](https://www.openssl.org/) >= 1.0.2, [LibreSSL](https://www.libressl.org/) >= 3.3.6,
 or [Tongsuo](https://github.com/Tongsuo-Project/Tongsuo) >= 8.5.0.
 - On MacOS, you can install dependencies via Homebrew:
   ```bash
@@ -45,6 +45,31 @@ or [Tongsuo](https://github.com/Tongsuo-Project/Tongsuo) >= 8.5.0.
 
 It is recommended to use the most up-to-date OpenSSL version because of the
 recent security fixes.
+
+#### Support floor
+
+Those three numbers are the **support floor**. They are spelled once in the C
+code (`LUAOPENSSL_FLOOR_*` in `src/private.h`) and enforced twice:
+
+- at build time, an `#error` stops compilation when the headers are older:
+  `lua-openssl requires OpenSSL >= 1.0.2 (README.md, Support floor)`;
+- at test time, `test/0.version.lua` asserts that the library actually **loaded**
+  is at or above it — the case a compile-time check cannot see, when new headers
+  sit on top of an old `libcrypto`.
+
+`openssl.version()` reports the same pair as `info.floor` / `info.floor_text`, so
+a program can print the requirement its copy of the module was built with:
+
+```lua
+local openssl = require("openssl")
+local _, _, text, info = openssl.version()
+assert(info.num >= info.floor, "below the support floor: " .. info.floor_text)
+```
+
+CI builds the lowest entry of each matrix at the floor itself: OpenSSL 1.0.2u,
+LibreSSL 3.3.6 and Tongsuo 8.5.0.
+
+Below the floor nothing is supported: it may still compile, but no build tests it.
 
 ### Quick Example
 
@@ -227,8 +252,26 @@ local _, _, text, info = openssl.version()
 --   text = "OpenSSL 3.6.5 29 Sep 2026",
 --   kind = "OpenSSL", build_kind = "OpenSSL",
 --   libressl = false, is_3_plus = true, matches_build = true,
+--   tongsuo = false,
+--   floor = 0x10002000, floor_text = "OpenSSL 1.0.2",
 -- }
 ```
+
+`info.tongsuo` says whether the loaded library is Tongsuo. Its version questions
+are all answered with the upstream strings — Tongsuo 8.5.0 reports
+`"OpenSSL 3.5.4 30 Sep 2026"` — so `kind` deliberately stays `"OpenSSL"`, and
+the vendor version is in `info.tongsuo_text` (nil elsewhere):
+
+```lua
+local _, _, _, info = openssl.version()
+if info.tongsuo then
+  print(info.tongsuo_text)   -- "Tongsuo 8.5.0"
+end
+```
+
+`info.floor` / `info.floor_text` are the support floor described under
+[Dependencies](#dependencies): the oldest library this copy of the module was
+built to support.
 
 Test capabilities by number, never by matching the version string:
 
@@ -248,6 +291,28 @@ runtime.
 `matches_build == false` means the module was built against different headers
 than the library that got loaded; trust the runtime values (`num`, `version_ge`)
 over anything the compiler decided, and ideally rebuild against the right headers.
+
+### Algorithm probes
+
+Whether an algorithm exists is a property of the library that was built and
+loaded, not of its version number: a `--no-rc2` configuration, an unloaded
+provider and Tongsuo dropping RC2 are all invisible to a version comparison.
+`openssl.features()` asks the library itself (`EVP_get_cipherbyname()`,
+`EVP_get_digestbyname()`, `OBJ_txt2nid()`):
+
+```lua
+local f = openssl.features()
+-- f = { sm2 = true, sm3 = true, sm4 = true, rc2 = true, rc4 = true }
+if f.sm4 then
+  local c = openssl.cipher.get("sm4-cbc")
+end
+```
+
+The fields are `sm2`, `sm3`, `sm4`, `rc2` and `rc4`. Use it instead of calling
+`cipher.get()` and catching the error: that call raises on a name it cannot
+resolve, and the message says nothing about whether the algorithm is missing or
+the name was misspelled. Any other algorithm is still asked for with
+`cipher.get()` / `digest.get()` directly.
 
 ### Style
 

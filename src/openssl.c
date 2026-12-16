@@ -52,7 +52,7 @@ openssl_version(lua_State *L)
 
     /* Structured form, a new 4th return value: old code takes the first three
      * and is unaffected. */
-    lua_createtable(L, 0, 13);
+    lua_createtable(L, 0, 17);
     {
       unsigned long rt = ossl_rt_version_num();
       unsigned long bt = (unsigned long)(
@@ -125,6 +125,34 @@ openssl_version(lua_State *L)
        * never "3 plus" in the sense callers care about. */
       lua_pushboolean(L, ossl_rt_version_ge(0x30000000UL) && !ossl_rt_is_libressl());
       lua_setfield(L, -2, "is_3_plus");
+
+      /* Tongsuo answers the version questions with the upstream strings (it is
+       * a 3.5 fork), so its identity comes from its own OpenSSL_version() info
+       * type -- see "Tongsuo detection" in private.h.  kind stays "OpenSSL"
+       * there on purpose: that is what the library says about itself, and
+       * scripts branching on kind must keep working.  Branch on info.tongsuo
+       * instead, and read the vendor version out of tongsuo_text. */
+      {
+        const char *tongsuo = ossl_rt_tongsuo_text();
+        lua_pushboolean(L, tongsuo != NULL);
+        lua_setfield(L, -2, "tongsuo");
+        if (tongsuo != NULL) {
+          lua_pushstring(L, tongsuo);
+          lua_setfield(L, -2, "tongsuo_text");
+        }
+      }
+
+      /* Support floor: the oldest library this module builds against.  Same
+       * numbers as README.md "Support floor", enforced by the #error in
+       * private.h for the headers and by test/0.version.lua for the library
+       * actually loaded.  Encoded in the runtime layout like num, so
+       * `info.num >= info.floor` is a plain comparison. */
+      lua_pushinteger(L, (lua_Integer)ossl_pack_version(LUAOPENSSL_FLOOR_MAJOR,
+                                                       LUAOPENSSL_FLOOR_MINOR,
+                                                       LUAOPENSSL_FLOOR_PATCH));
+      lua_setfield(L, -2, "floor");
+      lua_pushliteral(L, LUAOPENSSL_FLOOR_TEXT);
+      lua_setfield(L, -2, "floor_text");
     }
     return 4;
   }
@@ -555,6 +583,56 @@ openssl_mem_leaks(lua_State *L)
 #endif
 
 /***
+probe which algorithms the loaded library really offers
+
+Every field is answered by asking the library -- `EVP_get_cipherbyname()`,
+`EVP_get_digestbyname()`, `OBJ_txt2nid()` -- never by comparing version
+numbers, so a build configured `no-rc2` (or a cipher only an engine provides)
+is described correctly.  This is how to ask "can I use SM4 here?"; `cipher.get()`
+raises on an absent name instead of returning nil, and the message it raises
+says nothing about whether the name is absent or misspelled.
+
+The set is deliberately small: the 国密 algorithms and the two weak ciphers
+vendors disagree about.  Everything else goes through `cipher.get()` /
+`digest.get()` as before.
+
+@function features
+@treturn table boolean per algorithm, see the fields below
+@field sm2 true when the SM2 algorithm object is known (`OBJ_txt2nid("SM2")`)
+@field sm3 true when the SM3 digest is available
+@field sm4 true when the SM4 cipher is available (`EVP_get_cipherbyname("sm4-ecb")`)
+@field rc2 true when the RC2 cipher is available; false on Tongsuo and on any build configured `no-rc2`
+@field rc4 true when the RC4 cipher is available
+@see openssl/evp.h:EVP_get_cipherbyname
+@usage
+  local f = openssl.features()
+  if f.sm4 then
+    local c = openssl.cipher.get("sm4-cbc")
+  end
+  if not f.rc2 then
+    -- Tongsuo, or an OpenSSL built with --no-rc2
+  end
+*/
+static int
+openssl_features(lua_State *L)
+{
+  lua_createtable(L, 0, 5);
+
+  lua_pushboolean(L, ossl_rt_has_object("SM2"));
+  lua_setfield(L, -2, "sm2");
+  lua_pushboolean(L, ossl_rt_has_digest("sm3"));
+  lua_setfield(L, -2, "sm3");
+  lua_pushboolean(L, ossl_rt_has_cipher("sm4-ecb"));
+  lua_setfield(L, -2, "sm4");
+  lua_pushboolean(L, ossl_rt_has_cipher("rc2-ecb"));
+  lua_setfield(L, -2, "rc2");
+  lua_pushboolean(L, ossl_rt_has_cipher("rc4"));
+  lua_setfield(L, -2, "rc4");
+
+  return 1;
+}
+
+/***
 get openssl engine object
 @function engine
 @tparam string engine_id
@@ -563,6 +641,7 @@ get openssl engine object
 static const luaL_Reg eay_functions[] = {
   { "version",     openssl_version       },
   { "version_ge",  openssl_version_ge    },
+  { "features",    openssl_features      },
   { "list",        openssl_list          },
   { "hex",         openssl_hex           },
   { "base64",      openssl_base64        },

@@ -190,6 +190,97 @@ unsigned long long ossl_pack_version(unsigned int major, unsigned int minor, uns
  * capability checks must follow the runtime library. */
 int ossl_rt_matches_build(void);
 
+/* ---------------------------------------------------------------------------
+ * Support floor (ROADMAP R-05)
+ *
+ * README.md, section "Support floor", names the oldest library this module
+ * still builds against:
+ *
+ *     OpenSSL >= 1.0.2      LibreSSL >= 3.3.6      Tongsuo >= 8.5.0
+ *
+ * The numbers live here, spelled once, and are enforced twice: the #error below
+ * catches headers that are too old, and test/0.version.lua checks the library
+ * that is actually *loaded* (the only place where "old headers, older runtime"
+ * can be seen).  openssl.version() reports the same pair as info.floor /
+ * info.floor_text, so a caller can print the requirement this build carries.
+ *
+ * Tongsuo needs no entry: it is an OpenSSL 3.5 fork and meets the OpenSSL floor
+ * by version number.  Its own floor is a policy number, not a code one -- the
+ * Tongsuo version is not in the library (ROADMAP R-06) -- so the tongsuo.yml
+ * matrix is what holds it, at 8.5.0, the oldest release whose SM2/SM3/SM4
+ * surface this binding targets.
+ * ------------------------------------------------------------------------- */
+#if defined(LIBRESSL_VERSION_NUMBER)
+# define LUAOPENSSL_FLOOR_MAJOR 3
+# define LUAOPENSSL_FLOOR_MINOR 3
+# define LUAOPENSSL_FLOOR_PATCH 6
+# define LUAOPENSSL_FLOOR_TEXT  "LibreSSL 3.3.6"
+#else
+# define LUAOPENSSL_FLOOR_MAJOR 1
+# define LUAOPENSSL_FLOOR_MINOR 0
+# define LUAOPENSSL_FLOOR_PATCH 2
+# define LUAOPENSSL_FLOOR_TEXT  "OpenSSL 1.0.2"
+#endif
+
+#if defined(LIBRESSL_VERSION_NUMBER)
+# if LIBRESSL_VERSION_NUMBER < 0x3030600fL
+#  error "lua-openssl requires LibreSSL >= 3.3.6 (README.md, Support floor)"
+# endif
+#elif OPENSSL_VERSION_NUMBER < 0x10002000L
+# error "lua-openssl requires OpenSSL >= 1.0.2 (README.md, Support floor)"
+#endif
+
+/* ---------------------------------------------------------------------------
+ * Tongsuo detection (ROADMAP R-06)
+ *
+ * Tongsuo answers OpenSSL_version(OPENSSL_VERSION) with the upstream text
+ * ("OpenSSL 3.5.4 30 Sep 2026") and OpenSSL_version_num() with the upstream
+ * number, so no version question can identify it.  What it does add is one
+ * more OpenSSL_version() info type, TONGSUO_VERSION, whose value is
+ * "Tongsuo 8.5.0".  Every other implementation answers that type with
+ * "not available" (checked on 1.1.1, 3.0, 3.5, 4.0 and LibreSSL 4.3), which
+ * makes it a probe that is safe to run anywhere instead of a version guess.
+ *
+ * An algorithm heuristic ("SM2, SM3, SM4 present, RC2 gone") was tried and
+ * rejected: stock OpenSSL ships SM2/SM3/SM4 as well, and a 1.1.1 or 1.0.2
+ * built with no-rc2 answers exactly like Tongsuo does -- both were seen in
+ * this tree own builds.
+ *
+ * Upstream headers do not name the info type, so the literal number is used
+ * there.  OpenSSL_version(int) itself arrived in 1.1.0 (1.0.x only has
+ * SSLeay_version()) and 1.0.x can never be Tongsuo, hence the capability
+ * macro below rather than a version comparison in compat.c.
+ * ------------------------------------------------------------------------- */
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
+#define LUAOPENSSL_HAVE_OPENSSL_VERSION_INFO 1
+#endif
+
+#if defined(TONGSUO_VERSION)
+#define LUAOPENSSL_TONGSUO_INFO_TYPE TONGSUO_VERSION
+#else
+#define LUAOPENSSL_TONGSUO_INFO_TYPE 11
+#endif
+
+/* "Tongsuo 8.5.0" when the loaded library is Tongsuo, NULL otherwise. */
+const char *ossl_rt_tongsuo_text(void);
+
+/* 1 when the loaded library is Tongsuo, 0 otherwise. */
+int ossl_rt_is_tongsuo(void);
+
+/* ---------------------------------------------------------------------------
+ * Runtime algorithm probes (ROADMAP R-06)
+ *
+ * Each one asks the library -- EVP_get_cipherbyname(), EVP_get_digestbyname(),
+ * OBJ_txt2nid() -- instead of comparing version numbers, so a build configured
+ * with no-rc2 (or a cipher only an engine provides) is described correctly.
+ * None of them pushes to the error queue on a miss: checked on 1.0.2, 1.1.1,
+ * 3.x, 4.0, LibreSSL 4.3 and Tongsuo.  They are what openssl.features()
+ * reports.
+ * ------------------------------------------------------------------------- */
+int ossl_rt_has_cipher(const char *name); /* EVP_get_cipherbyname(name) != NULL */
+int ossl_rt_has_digest(const char *name); /* EVP_get_digestbyname(name) != NULL */
+int ossl_rt_has_object(const char *name); /* OBJ_txt2nid(name) != NID_undef   */
+
 #if OPENSSL_VERSION_NUMBER >= 0x1010100FL && !defined(OPENSSL_NO_EC) \
   && !defined(LIBRESSL_VERSION_NUMBER)
 #define OPENSSL_SUPPORT_SM2

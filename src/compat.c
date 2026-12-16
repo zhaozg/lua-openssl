@@ -16,6 +16,9 @@ versions by providing missing functions for older versions.
 #include <lua.h>
 #include <lualib.h>
 
+#include <openssl/evp.h>
+#include <openssl/objects.h>
+
 #include <stdio.h>
 #include <string.h>
 
@@ -140,6 +143,54 @@ ossl_rt_matches_build(void)
   bt = (unsigned long)LIBRESSL_VERSION_NUMBER & 0xfff00000UL;
 #endif
   return rt == bt;
+}
+
+/* ---------------------------------------------------------------------------
+ * Tongsuo identity and algorithm probes (ROADMAP R-06)
+ *
+ * See the long comments next to LUAOPENSSL_TONGSUO_INFO_TYPE and
+ * ossl_rt_has_cipher() in private.h for why these are probes and not version
+ * comparisons.  Everything here is compiled for every OpenSSL / LibreSSL
+ * version: the only #if is the capability macro that says whether the
+ * OpenSSL_version(int) call exists at all.
+ * ------------------------------------------------------------------------- */
+
+const char *
+ossl_rt_tongsuo_text(void)
+{
+#ifdef LUAOPENSSL_HAVE_OPENSSL_VERSION_INFO
+  /* Upstream and LibreSSL answer an unknown info type with "not available",
+   * never NULL and never a crash (1.1.1, 3.0, 3.5, 4.0, LibreSSL 4.3), so the
+   * prefix is the whole test. */
+  const char *text = OpenSSL_version(LUAOPENSSL_TONGSUO_INFO_TYPE);
+  if (text != NULL && strncmp(text, "Tongsuo", 7) == 0)
+    return text;
+#endif
+  return NULL;
+}
+
+int
+ossl_rt_is_tongsuo(void)
+{
+  return ossl_rt_tongsuo_text() != NULL;
+}
+
+int
+ossl_rt_has_cipher(const char *name)
+{
+  return EVP_get_cipherbyname(name) != NULL;
+}
+
+int
+ossl_rt_has_digest(const char *name)
+{
+  return EVP_get_digestbyname(name) != NULL;
+}
+
+int
+ossl_rt_has_object(const char *name)
+{
+  return OBJ_txt2nid(name) != NID_undef;
 }
 
 /* ---------------------------------------------------------------------------
