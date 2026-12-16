@@ -33,6 +33,7 @@ observed output is quoted verbatim.
 | R-14 | `pkey:is_private()` answers 0 for EdDSA/XEC on 1.1.x, so `export()` writes the public key | P1 | `src/pkey.c` | done in M2 |
 | R-15 | `bio:set_callback()` returns nil below 1.1.0 (void macro cast to int) | P2 | `src/bio.c` | done in M2 |
 | R-16 | `cipher.get("chacha20-poly1305")` unreachable on 1.1.x (cipher ships, registered under no name) | P1 | `src/misc.c` | done in M2 |
+| R-17 | `bio:free()` deadlocks on a DTLS connection under LibreSSL (implicit `SSL_shutdown` in `BIO_free`) | P0 | `src/bio.c` | done (M2 follow-up) |
 
 Baseline numbers to track:
 
@@ -600,6 +601,81 @@ the binding:
 
 ---
 
+### R-17 — `bio:free()` blocks forever on a DTLS connection under LibreSSL (P0)
+
+`make test` never finished under LibreSSL: it stopped at `TestSSL.testUV_DTLS` with no
+output, and killing it 200 s later showed 183 of 219 cases done.  The spawned pair was
+stuck the same way when run by hand:
+
+```
+$ luajit 8.bio_dtls_s.lua 127.0.0.1 8472 3 &   # server
+$ luajit 8.bio_dtls_c.lua 127.0.0.1 8472 3     # client
+CONNECT to 127.0.0.1:8472 ...
+.                       <- one connection, 100 echo rounds, then silence
+                        (server: "accepting..." then "+" and nothing more)
+```
+
+`sample(1)` on the client names the call:
+
+```
+openssl_bio_free  (in openssl.so)
+  BIO_free        (in libcrypto.57.dylib)
+    ssl_free      (in libssl.60.dylib)
+      ssl3_shutdown
+        dtls1_read_bytes -> dtls1_get_record -> ssl3_read_n
+          BIO_read -> conn_read -> read   <-- blocked in the kernel
+```
+
+Reading it bottom-up: `cli:free()` is `BIO_free()` of an SSL filter BIO (the client of
+`ctx:bio("host:port")`), and `BIO_f_ssl`'s `ssl_free()` runs an implicit
+`SSL_shutdown()` -- unless the SSL is still in a handshake (OpenSSL 3.x source,
+`ssl/bio_ssl.c:84`; the 1.0.x-derived LibreSSL code does the same from `b->shutdown`).
+The test had already called `cli:shutdown()`, which only *sends* the close_notify and
+returns 0, so this second shutdown is the half that waits for the peer's close_notify.
+The peer never sends one: `8.bio_dtls_s.lua` sets `ctx:quiet_shutdown(1)`.  And the
+socket is still open, so the blocking `read()` never returns:
+
+```
+$ lsof -p <server> | grep 8472
+luajit-2. 64517 ... TCP localhost:8472 (LISTEN)
+luajit-2. 64517 ... TCP localhost:8472->localhost:55659 (ESTABLISHED)   <-- still open
+```
+
+Under OpenSSL 3.x the same code passes, so the asymmetry only shows on LibreSSL:
+`ssl_free()` there is reached with `SSL_in_init()` false at that point, and the peer had
+already closed.  Nothing about the *test* is DTLS-specific: any Lua program that drops
+an SSL BIO on a blocking socket whose peer is gone blocks inside `free()` -- including
+inside `__gc`, where it cannot be caught.
+
+**Fix** (`src/bio.c`, `openssl_bio_free`): before releasing a `BIO_TYPE_SSL` BIO, set
+`SSL_set_quiet_shutdown(ssl, 1)`.  With that flag `ssl3_shutdown()` returns 1 without
+touching the socket, so the free never waits; the SSL object is destroyed immediately
+afterwards, so nothing else sees the flag.  `bio:shutdown()` is untouched and still
+sends the close_notify when a caller asks for it.  LDoc for `free`/`close` now says that
+freeing never waits.
+
+- [x] `openssl_bio_free`: quiet shutdown on an SSL BIO before `BIO_free`/`BIO_free_all`
+- [x] LDoc for `free` / `close` rewritten (`@see BIO_free`, `SSL_set_quiet_shutdown`)
+- [x] `test/8.bio_dtls_*.lua` is the regression test: it deadlocks on LibreSSL before
+      the change and completes 100 connections after it
+
+Verified with the matrix from "Cross-version verification of M2" re-run in full:
+LibreSSL 219/219 (12.7 s, was a hang), 1.0.2 220, 1.1.1 242, 3.0 309, 3.5 328,
+4.0 326, Tongsuo 328 -- no counts moved on the other six.
+
+**Left open, same area**: on LibreSSL the *server* end of the DTLS test never closes the
+accepted socket.  `BIO_free_all(cli)` returns, `cli:next()` is the `socket` BIO and it
+reports `fd()` 4, but the descriptor is still open afterwards (`/dev/fd/4` opens,
+`lsof` still shows it ESTABLISHED), and it is not closed by `srv:close()` either --
+`BIO_new_accept()`'s chain keeps the descriptor in the 1.0.x-derived implementation.
+Each accepted connection therefore costs one fd for the life of the process: the
+server's fd count went 6 -> 11 -> 16 over three batches of five connections.  100
+connections per suite run is under the default limit and the server exits at the end of
+the test, so it is not fixed here; it needs a look at `openssl_bio_accept()`'s
+`BIO_pop()` on 1.0.x before anybody raises the loop count.
+
+---
+
 ## M3 — Version and platform contract
 
 ### R-06 — Tongsuo is undetectable at runtime
@@ -752,6 +828,12 @@ luajit -e 'local o=require("openssl"); local c=o.kdf.fetch("HKDF"):new()
 # R-14: EdDSA/XEC private key export on 1.1.x (expect: true, then BEGIN PRIVATE KEY)
 luajit -e 'local p=require("openssl").pkey local k=p.ctx_new("ED25519"):keygen()
   print(k:is_private()) print(k:export("pem"):match("^-----BEGIN [A-Z ]+"))'
+
+# R-17: the DTLS pair that deadlocked under LibreSSL.  Run it under a timeout:
+# before the fix the client stops after its first "." and never exits.
+cd test
+(luajit 8.bio_dtls_s.lua 127.0.0.1 8455 100 &)
+luajit 8.bio_dtls_c.lua 127.0.0.1 8455 100   # expect 100 dots, "SSL bio client done"
 ```
 
 ---
