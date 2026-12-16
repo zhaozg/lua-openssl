@@ -23,9 +23,9 @@ observed output is quoted verbatim.
 | R-04 | Four test files are never executed by `test/test.lua` | P1 | `test/` | M1 |
 | R-05 | No minimum-version gate anywhere | P1 | `src/private.h`, tests | M3 done |
 | R-06 | Tongsuo cannot be identified at runtime; no `features` table | P1 | `src/openssl.c`, `README.md` | M3 done |
-| R-07 | SM3/SM4 and the absent-weak-algorithm contract untested | P1 | `test/`, `src/cipher.c` | M4 |
+| R-07 | SM3/SM4 and the absent-weak-algorithm contract untested | P1 | `test/`, `src/cipher.c` | M4 done |
 | R-08 | Small untested surfaces + one assertion-free test body | P2 | various | M1 |
-| R-09 | Tongsuo CI job thin: 1 Lua, 2 OS, no sanitizers, no coveralls | P2 | `.github/` | M4 |
+| R-09 | Tongsuo CI job thin: 1 Lua, 2 OS, no sanitizers, no coveralls | P2 | `.github/` | M4 done |
 | R-10 | PQC test file silently returns instead of skipping | P2 | `test/9.pqc.lua` | M1 |
 | R-11 | `ssl_pqc.c`: group names unusable, `get_*` is not a getter, ctx arg ignored | P0 | `src/ssl_pqc.c` | M2 done |
 | R-12 | `openssl_pushparams` pushes a pointer as the integer value | P1 | `src/param.c` | done in M2 |
@@ -48,6 +48,11 @@ test/*.lua              67 files      69 files      69 files      69 files
 make test               216..332        (4 cases added to every target, none removed)
 successes / failures    0 failures anywhere
 skipped                 3..54, all named, unchanged from M2
+
+                        after M4 (the same 8 builds)
+make test               226..343        (+11 on Tongsuo, +10 elsewhere)
+successes / failures    0 failures anywhere
+skipped                 3..55, all named, +1 (sm4-gcm) on every target but Tongsuo
 ```
 
 Before M1 the suite reported zero skips because every "skip" was spelled
@@ -884,20 +889,111 @@ later in the file normally rely on the global set by the first example.
 No test mentions sm3 or sm4 in `test/3.cipher.lua` or `test/2.digest.lua`; `test/sm2.lua`
 only touches SM3 indirectly via `pkey:sign(msg, "sm3")`.
 
-- [ ] `digest.get("sm3")` + an SM3 test vector; SM3-HMAC through the `2.hmac.lua` harness
-- [ ] `sm4-ecb` / `sm4-cbc` / `sm4-gcm` encrypt-decrypt round-trip, GCM tag mismatch must fail
-- [ ] **Absent-weak-algorithm contract**: measured on Tongsuo, `cipher.get("rc2-ecb")` and
+- [x] `digest.get("sm3")` + an SM3 test vector; SM3-HMAC through the `2.hmac.lua` harness
+- [x] `sm4-ecb` / `sm4-cbc` / `sm4-gcm` encrypt-decrypt round-trip, GCM tag mismatch must fail
+- [x] **Absent-weak-algorithm contract**: measured on Tongsuo, `cipher.get("rc2-ecb")` and
       `cipher.get("sm1")` raise a Lua argerror (`bad argument #1 ... must be a string, NID
       number or asn1_object`), while `cipher.get("rc4")` succeeds. Today those three cases
       are indistinguishable from a typo. Decide the contract — `nil, err` or a stable error
       code — implement it, and test all four outcomes (present / absent / misspelled / wrong type)
-- [ ] SM2/TLS (TLCP, NTLS) is not covered anywhere. Either implement or state it explicitly
+- [x] SM2/TLS (TLCP, NTLS) is not covered anywhere. Either implement or state it explicitly
       as **out of scope** in `README.md` — silence reads as "supported but untested"
-- [ ] Both new subtests must run on the Tongsuo job and be skipped (via `lu.skip`, see R-10)
+- [x] Both new subtests must run on the Tongsuo job and be skipped (via `lu.skip`, see R-10)
       on stock OpenSSL builds
 
 **Done when**: the Tongsuo job exercises SM3/SM4 and the absence contract, and a stock
 OpenSSL 3.5 job reports them as skips rather than silent passes.
+
+**Result (M4)**
+
+*The four outcomes.*  `cipher.get()` and `digest.get()` are now one function each, both
+going through `openssl_algorithm_get()` / `openssl_push_algorithm_missing()` in
+`src/misc.c`:
+
+| outcome | result |
+|---------|--------|
+| present | the algorithm object |
+| absent | `nil, message, "absent"` — `OBJ_txt2nid()` knows the name, this build has no implementation |
+| misspelled | `nil, message, "unknown"` — nothing knows the name |
+| wrong type | `luaL_argerror`, unchanged (nil, table, function, a userdata of another class) |
+
+"absent" is decided by the object database, never by a version number: `OBJ_txt2nid()`
+for a string, `OBJ_nid2sn()` for a NID, `OBJ_obj2nid()` for an asn1_object; the message
+reads `cipher 'rc5-ecb' has no implementation in this build (NID 121, RC5-ECB)` and the
+third return is the stable part to branch on.  One case needed a fifth answer of sorts:
+`cipher.get(<a digest's NID>)` resolves to the *other* kind of algorithm, so it is
+"unknown" with `cipher 'SHA256' is a digest, not a cipher (NID 672)` rather than
+"absent" — no configuration of this build could add it.
+
+Where the object database has forgotten the name, "unknown" is the honest answer, and
+the measurement shows how differently the same algorithm can look per build:
+
+```
+name          1.0.2    1.1.1    3.0      3.5/4.0   LibreSSL 4.3   Tongsuo 8.5.0
+rc2-ecb       absent   absent   present  present   present        unknown   <- deleted from its tables
+rc4           absent   absent   present  present   present        present
+rc5-ecb       absent   absent   absent   absent    unknown        absent
+md4 (digest)  present  absent   present  present   present        unknown
+sm1           unknown  unknown  unknown  unknown   unknown        unknown
+sm4-gcm       unknown  unknown  unknown  absent    unknown        present
+```
+
+(every column measured with the new code; the `--no-*` configuration of these
+builds is what makes 1.0.2 and 1.1.1 say "absent" for RC2/RC4, not "present")
+
+That is why the tests ask `openssl.asn1.txt2nid(name)` instead of hard-coding which one
+is absent — the same file is then right on all eight targets.
+
+Callers that did `pcall(cipher.get, name)` to probe for an algorithm can drop the pcall
+(the two probes in `test/chacha20.lua` and `test/0.version.lua` did).  `test/9.error_handling.lua`
+`testCipherInvalidAlgorithm` was rewritten: its old `else` branch asserted `result == nil`
+where `result` was `true`, i.e. it asserted nothing at all.
+
+*SM3/SM4.*  `test/2.sm.lua`: the published vectors (SM3("abc"), SM3("abcd"x16), SM4-ECB
+key == plaintext), HMAC-SM3 and a streaming digest, SM4-CBC round trip at 1/15/16/17/32/33
+bytes, SM4-GCM with AAD plus a tampered tag and a tampered ciphertext.  The HMAC-SM3 value
+came from `openssl dgst -sm3 -hmac`, the others are GB/T 32905 and GB/T 32907.
+
+They **run on every target, not only Tongsuo**: SM3, HMAC-SM3 and SM4-ECB/CBC/OFB/CFB are
+present on all eight builds, including 1.0.2 and LibreSSL.  The only case that skips is
+SM4-GCM, which really is Tongsuo-only here, and its skip message quotes the library's own
+answer, which differs per build: `sm4-gcm is absent in this build (cipher 'sm4-gcm' has no
+implementation in this build (NID 1248, SM4-GCM))` on 3.5/4.0, `sm4-gcm is unknown in this
+build (unknown cipher 'sm4-gcm')` on 1.0.2/1.1.1/3.0/LibreSSL.  So the stock 3.5 job
+reports one skip rather than a silent pass, and the 国密 cases it *can* run, it runs —
+skipping them there would have hidden regressions on the majority of the matrix.
+
+*One more defect, found by the tag-mismatch case.*  A failed AEAD tag check returns 0
+from `EVP_DecryptFinal_ex()` and pushes **nothing** into the error queue, so
+`openssl_pushresult()` reported whatever was left there:
+
+```
+final() on a tampered SM4-GCM tag, before:
+  nil   "could not load the shared library"   310378599      <- from the module-load probes
+```
+
+`src/cipher.c` now calls `ERR_clear_error()` before the final call and, when the queue is
+still empty afterwards, names the check that failed:
+
+```
+nil   "decrypt final failed: wrong key or IV, or a bad padding/AEAD tag"   nil
+```
+
+Same shape as the KEM fix in R-01, and the assertion in `2.sm.lua` could not have been
+written before it.
+
+*TLCP / NTLS.*  Declared out of scope in `README.md`, with the measured evidence:
+`ssl.ctx_new()` maps only the TLS/DTLS method spellings, so on a Tongsuo build that does
+export `TLCP_method()`/`NTLS_method()` the module still answers
+
+```
+openssl.ssl.ctx_new("TLCP")
+  -> bad argument #1 to '?' (only support TLS, DTLS to negotiate highest available ...)
+```
+
+SM2/SM3/SM4 as *algorithms* are covered (`test/sm2.lua`, `test/2.sm.lua`,
+`features()`); a 国密 *handshake* is not, and the README now says so instead of leaving
+the silence to be read as support.
 
 ### R-09 — CI depth
 
@@ -910,13 +1006,62 @@ Current state:
 | `check.yml` Coverage | OpenSSL 1.0.2u/1.1.1w/3.0.22/3.5.8 | **no Tongsuo entry** → SM paths always 0% |
 | `check.yml` Valgrind | single config | not run against Tongsuo |
 
-- [ ] Add `lua5.4` and `lua5.5` to the `tongsuo.yml` matrix (the 国密 paths have never been
+- [x] Add `lua5.4` and `lua5.5` to the `tongsuo.yml` matrix (the 国密 paths have never been
       exercised under 5.4's stricter `__gc` rules)
-- [ ] Run `make valgrind` or `make asan` at least once against Tongsuo — this branch has a
+- [x] Run `make valgrind` or `make asan` at least once against Tongsuo — this branch has a
       history of leaked BNs in the SM2/SM3 code, and 9.pqc/ssl_pqc allocate heavily
-- [ ] Add a Tongsuo entry to the coverage matrix (or accept documented 0% and say so)
-- [ ] `tongsuo.yml` currently runs `make check-readme-syntax` but not the README *examples*;
+- [x] Add a Tongsuo entry to the coverage matrix (or accept documented 0% and say so)
+- [x] `tongsuo.yml` currently runs `make check-readme-syntax` but not the README *examples*;
       once R-06 lands, add an example that reads `info.tongsuo` so the snippet stays honest
+
+**Result (M4)**
+
+- `tongsuo.yml`: `lua_version: [luajit2.1, lua5.4, lua5.5]` (was LuaJIT only), and the
+  README step is `make check-readme` — the examples are executed, not just parsed, which is
+  the environment the `info.tongsuo` snippet from R-06 was written for.  `ci.yml` keeps the
+  syntax-only pass: its 1.0.2/1.1.1 entries cannot run examples that need
+  chacha20-poly1305 or Ed25519.
+- two new jobs, Tongsuo only: `valgrind` (the `make valgrind` target, same invocation as
+  `check.yml`'s job but against the built Tongsuo) and `asan` (`make asan` with `CC=clang`).
+  `make asan` on a tree that was already built only recompiles because of the `.build_flags`
+  stamp added in M3 — without it the sanitizer flags would have changed nothing and the job
+  would have tested an uninstrumented module.
+- `check.yml` Coverage matrix gained `tongsuo-8.5.0`; `setup_ssl.sh` already knew the name.
+  Without it the SM2/SM3/SM4 paths were 0% by construction.
+- **A silent-skip bug in the three runners.**  `valgrind`, `asan` and `tsan` set
+  `LUA_CPATH=$(pwd)/?.so` — without the `;;` that `test` has (and documents) — so
+  `require("luv")` failed inside the child, the `if uv then ... end` blocks of 8.ssl.lua
+  and 0.tcp.lua were skipped, and a sanitizer run reported all green eight cases short.
+  Fixed in the Makefile, with the reason written next to the targets.
+
+Verified here: `make asan` against Tongsuo 8.5.0 (macOS, clang) — 343 ran, 343 ok,
+0 failures, 3 skipped.  `make valgrind` cannot run on this machine (no valgrind), so that
+job is written to match `check.yml`'s working one and left to CI; it is the one part of
+R-09 not observed locally.
+
+---
+
+## Cross-version verification of M4
+
+```
+                       after M3   after M4   skip   what moved
+openssl  1.0.2v           224        234      55     +10, sm4-gcm skips
+openssl  1.1.1x           246        256      33     +10, sm4-gcm skips
+openssl  3.0.19           313        323       7     +10, sm4-gcm skips
+openssl  3.5.2            332        342       4     +10, sm4-gcm skips
+openssl  4.0.1            330        340       4     +10, sm4-gcm skips
+tongsuo  8.5.0            332        343       3     +11, nothing skips
+libressl 4.3.2            223        233      46     +10, sm4-gcm skips
+libressl 3.3.6            216        226      55     +10, sm4-gcm skips
+```
+
+Eleven new cases: six in `test/2.sm.lua` (three SM3/HMAC, three SM4) and five in
+`test/3.cipher_lookup.lua`, both wired into `test/test.lua` — `0.suite.lua` fails on an
+orphan, so a file added without being dofile()d is caught by the suite itself.
+
+The six SM3/SM4 cases run everywhere except `testGCMRoundTripAndTagMismatch`, which is the
+only skip the M4 work added (+1 skip on seven builds, 0 on Tongsuo).  No pre-existing case
+changed its verdict on any build.
 
 ---
 
@@ -926,7 +1071,7 @@ Current state:
 M1  R-04, R-02, R-08, R-10        DONE — test-only, 266 -> 320 run (325 collected)
 M2  R-01, R-03, R-11              DONE — C changes; M1's tests make each fix provable
 M3  R-06, R-05                    DONE — runtime detection + version floor, 8 builds
-M4  R-07, R-09                    国密 parity + CI depth
+M4  R-07, R-09                    DONE — 国密 parity + CI depth, 8 builds
 any R-12, R-13                    independent, small, can go with any milestone
 ```
 
@@ -989,6 +1134,16 @@ luajit -e 'local o=require("openssl"); local i=select(4, o.version())
 luajit -e 'local o=require("openssl"); local i=select(4, o.version())
   print(i.num >= i.floor, i.floor_text, o.version_ge(i.floor))'
 
+# R-07: the four lookup outcomes (present / absent / misspelled / wrong type)
+luajit -e 'local o=require("openssl")
+  for _,n in ipairs{"rc4","rc5-ecb","aes-128-cbx"} do
+    local c,e,w = o.cipher.get(n) print(n, c, e, w) end
+  print(pcall(o.cipher.get, {}))'          # wrong type still raises
+
+# R-07: SM3 / SM4 vectors -- expect 6 tests, 0 failures (1 skip on non-Tongsuo)
+cd test && LUA_CPATH=../?.so\;\; luajit -e 'local lu=require("luaunit")
+  dofile("2.sm.lua") os.exit(lu.LuaUnit.run())'
+
 # R-17: the DTLS pair that deadlocked under LibreSSL.  Run it under a timeout:
 # before the fix the client stops after its first "." and never exits.
 cd test
@@ -1005,3 +1160,6 @@ luajit 8.bio_dtls_c.lua 127.0.0.1 8455 100   # expect 100 dots, "SSL bio client 
 - OpenSSL QUIC API
 - Composite/hybrid **keys** in X.509 (see `PQC_PLAN.md` §3.2) — this roadmap only covers
   hybrid **groups** in TLS
+- 国密 TLS handshakes (TLCP / NTLS) — SM2/SM3/SM4 as algorithms are covered, the
+  `ssl.ctx_new()` method table has no TLCP entry; stated in `README.md` under
+  "国密 TLS (TLCP / NTLS) is out of scope" (R-07)

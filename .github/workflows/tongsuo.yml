@@ -30,7 +30,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15-intel]
         luarocks_version: [3.13.0]
-        lua_version: [luajit2.1]
+        # lua5.4 and lua5.5 joined in M4 (ROADMAP R-09): the 国密 paths had
+        # only ever been run under LuaJIT, never under 5.4's stricter __gc
+        # rules.  Same list as ci.yml minus 5.1/5.3, which are covered there.
+        lua_version: [luajit2.1, lua5.4, lua5.5]
         tongsuo_version:
         - tongsuo-8.5.0
     env:
@@ -58,8 +61,79 @@ jobs:
       run:
         PKG_CONFIG_PATH=$HOME/.usr/lib64/pkgconfig:$HOME/.usr/lib/pkgconfig PATH=$HOME/.usr/bin:$PATH LD_LIBRARY_PATH=$HOME/.usr/lib64:$HOME/.usr/lib make test
 
-    # Same rationale as ci.yml: compile-only, so the README snippets are checked
-    # on every matrix entry without asserting that every primitive exists.
+    # The examples are *executed* here, not only parsed (ROADMAP R-09): Tongsuo
+    # ships SM2/SM3/SM4, which is what most of the newer snippets need, and
+    # README.md reads info.tongsuo in the Version section, so a Tongsuo build
+    # is exactly the environment that snippet should be honest in.  ci.yml
+    # keeps the syntax-only pass: the old OpenSSL versions there cannot run
+    # examples that need chacha20-poly1305, ED25519 or X25519.
     - name: Check README examples
       run:
-        PATH=$HOME/.usr/bin:$PATH make check-readme-syntax
+        PKG_CONFIG_PATH=$HOME/.usr/lib64/pkgconfig:$HOME/.usr/lib/pkgconfig PATH=$HOME/.usr/bin:$PATH LD_LIBRARY_PATH=$HOME/.usr/lib64:$HOME/.usr/lib make check-readme
+
+  # The SM2/SM3 code has a history of leaked BNs and 9.pqc/ssl_pqc allocate
+  # heavily, but check.yml's Valgrind and clang-asan jobs only ever ran against
+  # the distro OpenSSL (ROADMAP R-09).  One job each, Tongsuo only.
+  valgrind:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      LUA: luajit2.1
+      LUAROCKS: 3.13.0
+      SSL: tongsuo-8.5.0
+      # setup_ssl.sh builds Tongsuo with no-shared
+      OPENSSL_STATIC: 1
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Depends
+      run: sudo apt update && sudo apt install -y valgrind
+
+    - name: Setup
+      run:
+        .github/shell/setup_lua.sh && .github/shell/setup_ssl.sh
+
+    - name: Build
+      run:
+        .github/shell/build.sh
+
+    - name: Valgrind
+      run:
+        PKG_CONFIG_PATH=$HOME/.usr/lib64/pkgconfig:$HOME/.usr/lib/pkgconfig PATH=$HOME/.usr/bin:$PATH LD_LIBRARY_PATH=$HOME/.usr/lib64:$HOME/.usr/lib make valgrind
+
+  asan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=1:check_initialization_order=1
+      UBSAN_OPTIONS: print_stacktrace=1
+      LUA: luajit2.1
+      LUAROCKS: 3.13.0
+      SSL: tongsuo-8.5.0
+      OPENSSL_STATIC: 1
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Depends
+      run: sudo apt update && sudo apt install -y clang
+
+    - name: Setup
+      run:
+        .github/shell/setup_lua.sh && .github/shell/setup_ssl.sh
+
+    # Deliberately only the dependencies, not build.sh: `make asan` has to
+    # compile the C code itself, with the sanitizer flags.  A plain build here
+    # would leave objects without them -- `.build_flags` (M3) makes `make asan`
+    # notice the flag change and recompile, which is what makes this job
+    # possible at all.
+    - name: Test
+      run:
+        PKG_CONFIG_PATH=$HOME/.usr/lib64/pkgconfig:$HOME/.usr/lib/pkgconfig PATH=$HOME/.usr/bin:$PATH LD_LIBRARY_PATH=$HOME/.usr/lib64:$HOME/.usr/lib make asan

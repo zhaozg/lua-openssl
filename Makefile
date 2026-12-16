@@ -243,6 +243,13 @@ check-readme: all
 check-readme-syntax:
 	$(LUA) .github/shell/check_readme.lua --syntax README.md
 
+# The three runners below (valgrind, asan, tsan) need the same `;;` in
+# LUA_CPATH as `test` does: without it require("luv") fails inside the child,
+# the `if uv then ... end` blocks of 8.ssl.lua / 0.tcp.lua are skipped, and a
+# sanitizer run reports everything green after quietly leaving eight cases
+# out.  It was missing here until M4 wired Tongsuo into the sanitizers
+# (ROADMAP R-09).
+
 coveralls: test
 ifeq ($(CI),)
 	lcov -c -d src -o ${T}.info
@@ -250,21 +257,21 @@ ifeq ($(CI),)
 endif
 
 valgrind: all
-	cd test && LUA_CPATH=$(shell pwd)/?.so \
+	cd test && LUA_CPATH=$(shell pwd)/?.so\;\; \
 	valgrind --gen-suppressions=all --suppressions=../.github/lua-openssl.supp \
 	--error-exitcode=1 --leak-check=full --show-leak-kinds=all --num-callers=64 \
 	--child-silent-after-fork=yes $(LUA) test.lua && cd ..
 
 asan: all
 ifneq (, $(findstring apple, $(SYS)))
-	cd test && LUA_CPATH=$(shell pwd)/?.so \
+	cd test && LUA_CPATH=$(shell pwd)/?.so\;\; \
 	ASAN_LIB=$(ASAN_LIB) \
 	LSAN_OPTIONS=suppressions=${shell pwd}/.github/asan.supp \
 	DYLD_INSERT_LIBRARIES=$(ASAN_LIB) \
 	$(LUA) test.lua && cd ..
 endif
 ifneq (, $(findstring linux, $(SYS)))
-	cd test && LUA_CPATH=$(shell pwd)/?.so \
+	cd test && LUA_CPATH=$(shell pwd)/?.so\;\; \
 	ASAN_LIB=$(ASAN_LIB) \
 	LSAN_OPTIONS=suppressions=${shell pwd}/.github/asan.supp \
 	LD_PRELOAD=$(ASAN_LIB) \
@@ -273,14 +280,14 @@ endif
 
 tsan: all
 ifneq (, $(findstring apple, $(SYS)))
-	cd test && LUA_CPATH=$(shell pwd)/?.so \
+	cd test && LUA_CPATH=$(shell pwd)/?.so\;\; \
 	ASAN_LIB=$(ASAN_LIB) \
 	LSAN_OPTIONS=suppressions=${shell pwd}/.github/asan.supp \
 	DYLD_INSERT_LIBRARIES=$(ASAN_LIB) \
 	$(LUA) test.lua && cd ..
 endif
 ifneq (, $(findstring linux, $(SYS)))
-	cd test && LUA_CPATH=$(shell pwd)/?.so \
+	cd test && LUA_CPATH=$(shell pwd)/?.so\;\; \
 	ASAN_LIB=$(ASAN_LIB) \
 	LSAN_OPTIONS=suppressions=${shell pwd}/.github/asan.supp \
 	LD_PRELOAD=$(ASAN_LIB) \
