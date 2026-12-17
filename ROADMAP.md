@@ -34,6 +34,7 @@ observed output is quoted verbatim.
 | R-15 | `bio:set_callback()` returns nil below 1.1.0 (void macro cast to int) | P2 | `src/bio.c` | done in M2 |
 | R-16 | `cipher.get("chacha20-poly1305")` unreachable on 1.1.x (cipher ships, registered under no name) | P1 | `src/misc.c` | done in M2 |
 | R-17 | `bio:free()` deadlocks on a DTLS connection under LibreSSL (implicit `SSL_shutdown` in `BIO_free`) | P0 | `src/bio.c` | done (M2 follow-up) |
+| R-18 | Lua 5.3 `~` in two test files: parse error on Lua 5.1/5.2 and stock LuaJIT, every later suite silently never runs | P0 | `test/` | fixed (user report) |
 
 Baseline numbers to track:
 
@@ -53,6 +54,9 @@ skipped                 3..54, all named, unchanged from M2
 make test               226..343        (+11 on Tongsuo, +10 elsewhere)
 successes / failures    0 failures anywhere
 skipped                 3..55, all named, +1 (sm4-gcm) on every target but Tongsuo
+
+                        after R-18
+make test               227..344        (+1: the 5.1-parser wall in 0.suite.lua)
 ```
 
 Before M1 the suite reported zero skips because every "skip" was spelled
@@ -700,6 +704,65 @@ server's fd count went 6 -> 11 -> 16 over three batches of five connections.  10
 connections per suite run is under the default limit and the server exits at the end of
 the test, so it is not fixed here; it needs a look at `openssl_bio_accept()`'s
 `BIO_pop()` on 1.0.x before anybody raises the loop count.
+
+### R-18 — a Lua 5.3 operator in the test tree (P0 for the 5.1/5.2 matrix)
+
+Reported by a user, not found here:
+
+```
+/usr/bin/luajit: 9.pqc.lua:415: ')' expected near '~'
+```
+
+Three sites, two files, all added on this branch (line numbers before the fix; the
+helper below shifts them by 11):
+
+```
+test/2.sm.lua:163   local badtag   = string.char(tag:byte(1) ~ 0x01) .. tag:sub(2)
+test/2.sm.lua:170   local badct    = string.char(ct:byte(1)  ~ 0x01) .. ct:sub(2)
+test/9.pqc.lua:415  local tampered = ct:sub(1, 1) .. string.char(ct:byte(2) ~ 0x01) .. ct:sub(3)
+```
+
+`~` as bitwise xor is Lua 5.3.  The 5.1/5.2 grammars have no bitwise operators at all,
+and LuaJIT only learned them in the 2026 rolling build — the luajit this branch was
+developed and measured with accepts them, so `make test` was green locally on all eight
+OpenSSL targets, which is exactly how it got in.  A stock `/usr/bin/luajit` (2.1.0-beta3),
+and every lua5.1/5.2 job in the CI matrix, stops at the first of those files.
+
+It is not a test failure, and it is worse than one.  `dofile("9.pqc.lua")` throws from the
+parser, `test.lua` aborts at that line (65 of the 82 lines), and the 15 suites listed after
+it — `9.issue.lua`, `issues_cipher.lua`, `issue#185.lua`, `chacha20.lua`, `eddsa.lua`,
+`xecdh.lua`, `dh.lua`, `dsa.lua`, `rsa.lua`, `group.lua`, `point.lua`, `provider.lua`,
+`ec.lua`, `sm2.lua`, `fetchable.lua` — never run.  A parse error in `2.sm.lua` costs 38 of
+the 53 `dofile()`s.  And the run does not even print `# Ran … tests`: the TAP summary is
+emitted at the end of `test.lua`, so all the caller sees is the parser message, naming
+whichever file was reached first rather than the one that broke the matrix.
+
+**Fixed** by writing the toggle in arithmetic, which is right in every version — one
+helper per file, next to the other local helpers:
+
+```lua
+-- Toggle the low bit of a byte without Lua 5.3's `~`.
+local function flip_low_bit(b)
+  return b % 2 == 0 and b + 1 or b - 1
+end
+```
+
+**Guarded** by `TestSuiteWiring:testNoLua53OnlyOperators` in `test/0.suite.lua`, in the
+same static-sweep style as the orphan / ghost-entry / spawned-helper checks already there:
+comments and string literals are blanked out first (so a `~` in prose or in the base64
+PEM fixtures does not count), then the code text is searched for `//`, `<<`, `>>`, `&`,
+`|` and `~` (`~=` is inequality and stays legal).  Static on purpose — the interpreter
+running the suite may be one of the lenient ones, which is precisely how this arrived.
+Putting `2.sm.lua:175` back the old way makes it report:
+
+```
+0.suite.lua:322: Lua 5.3-only operator(s), a parse error on Lua 5.1/5.2 and older LuaJIT
+(the file then fails to load and takes every later suite with it): 2.sm.lua:175: bitwise xor `~`
+```
+
+It runs on every matrix entry, whatever interpreter is installed.  The `luajit` and
+`lua5.1` jobs of `ci.yml` would have caught this too — had they been run on the branch
+before the merge.
 
 ---
 

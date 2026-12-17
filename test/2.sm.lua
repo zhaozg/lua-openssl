@@ -25,6 +25,18 @@ local cipher = openssl.cipher
 local hmac = openssl.hmac
 local features = openssl.features()
 
+-- Toggle the low bit of a byte without Lua 5.3's `~`.
+--
+-- The support matrix includes Lua 5.1, Lua 5.2 and LuaJIT builds whose parser
+-- has no bitwise operators, and there `~` is not a failing test but a *parse*
+-- error: dofile() throws, the run aborts at that point and every suite listed
+-- after it in test.lua never runs.  (LuaJIT's 2026 rolling build accepts the
+-- 5.3 operators, so a local luajit does not necessarily show it -- 2.sm.lua's
+-- `~` was invisible here for exactly that reason.)
+local function flip_low_bit(b)
+  return b % 2 == 0 and b + 1 or b - 1
+end
+
 -- every hex string these APIs produce is lower case; openssl.hex() is upper
 local function hex(s)
   return (openssl.hex(s):lower())
@@ -160,13 +172,13 @@ function TestSM4:testGCMRoundTripAndTagMismatch()
   -- one bit of the tag flipped: final() must refuse, and say something useful.
   -- It used to report whatever was left in the error queue -- in practice
   -- "could not load the shared library" from the probes run at module load.
-  local badtag = string.char(tag:byte(1) ~ 0x01) .. tag:sub(2)
+  local badtag = string.char(flip_low_bit(tag:byte(1))) .. tag:sub(2)
   local bad, eerr = decrypt(ct, badtag)
   lu.assertNil(bad, "a tampered tag must not decrypt")
   lu.assertIsString(eerr)
   lu.assertStrContains(eerr, "tag", "the error must name the check that failed")
 
   -- the ciphertext, not the tag, is what changed this time
-  local badct = string.char(ct:byte(1) ~ 0x01) .. ct:sub(2)
+  local badct = string.char(flip_low_bit(ct:byte(1))) .. ct:sub(2)
   lu.assertNil(decrypt(badct, tag), "tampered ciphertext must not decrypt either")
 end

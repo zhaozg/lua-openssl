@@ -18,6 +18,18 @@ local openssl = require('openssl')
 local pkey = openssl.pkey
 local helper = require("helper")
 
+-- Toggle the low bit of a byte without Lua 5.3's `~`.
+--
+-- The support matrix includes Lua 5.1, Lua 5.2 and LuaJIT builds whose parser
+-- has no bitwise operators, and there `~` is not a failing test but a *parse*
+-- error: dofile() throws, the run aborts at that point and every suite listed
+-- after it in test.lua never runs.  (LuaJIT's 2026 rolling build accepts the
+-- 5.3 operators, so a local luajit does not necessarily show it -- 2.sm.lua's
+-- `~` was invisible here for exactly that reason.)
+local function flip_low_bit(b)
+  return b % 2 == 0 and b + 1 or b - 1
+end
+
 -- Helper: check if we're on OpenSSL 3.x (not LibreSSL).  Goes through the
 -- structured info table from openssl.version(), never through string matching
 -- of the version text -- see the comment at the top of helper.lua.
@@ -412,7 +424,7 @@ function TestPQCKEM:test_kem_decapsulate_rejects_bad_ciphertext()
   lu.assertIsString(err)
   lu.assertTrue(#err > 0, "the failure must carry a message")
 
-  local tampered = ct:sub(1, 1) .. string.char(ct:byte(2) ~ 0x01) .. ct:sub(3)
+  local tampered = ct:sub(1, 1) .. string.char(flip_low_bit(ct:byte(2))) .. ct:sub(3)
   local other = pkey.decapsulate(key, tampered)
   lu.assertNotNil(other, "implicit rejection still returns a secret")
   lu.assertNotEquals(other, ss1,

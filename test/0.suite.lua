@@ -207,3 +207,120 @@ function TestSuiteWiring:testSpawnedHelpersExist()
     "the spawn sweep found no call site at all -- has the pattern changed?")
   lu.assertEquals(#missing, 0, table.concat(missing, "; "))
 end
+
+
+--[[
+A parser wall, not a test failure: Lua 5.3-only operators.
+
+README.md promises Lua 5.1/5.2/5.3/5.4 and LuaJIT.  But these files are not
+parsed by "the matrix", they are parsed by whichever interpreter happens to run
+them, and Lua 5.3's bitwise operators are a *parse* error on 5.1/5.2 -- and on
+LuaJIT builds before the 2026 rolling one, which added them.  A parse error is
+not a red test: dofile() throws, test.lua aborts at that line and every suite
+listed after it silently never runs.  Reported from a /usr/bin/luajit:
+
+    /usr/bin/luajit: 9.pqc.lua:415: ')' expected near '~'
+
+with the suites before it already reported green.  (The luajit used during
+development accepts the operators, so the same code passed locally: 2.sm.lua
+had two more of them.)
+
+Checked statically, so it does not depend on what this interpreter accepts:
+strip comments and string literals, then look for an operator the 5.1 grammar
+has no rule for.
+]]
+
+--- Replace comments and string literals by spaces, keeping newlines, so the
+--- search below cannot be fooled by a `~` in a comment or in a PEM blob.
+---@param src string
+---@return string
+local function strip_lua(src)
+  local out, i, n = {}, 1, #src
+  local function blank(from, to)
+    out[#out + 1] = (src:sub(from, to):gsub("[^\n]", " "))
+  end
+  while i <= n do
+    local c = src:sub(i, i)
+    local long_cmt = src:match("^%-%-%[(=*)%[", i)
+    local long_str = src:match("^%[(=*)%[", i)
+    if long_cmt then
+      local _, e = src:find("]" .. long_cmt .. "]", i + 2, true)
+      e = e or n
+      blank(i, e)
+      i = e + 1
+    elseif src:sub(i, i + 1) == "--" then
+      local e = src:find("\n", i, true) or n
+      blank(i, e)
+      i = e + 1
+    elseif long_str then
+      local _, e = src:find("]" .. long_str .. "]", i + 1, true)
+      e = e or n
+      blank(i, e)
+      i = e + 1
+    elseif c == '"' or c == "'" then
+      local j = i + 1
+      while j <= n do
+        local d = src:sub(j, j)
+        if d == "\\" then
+          j = j + 2
+        elseif d == c or d == "\n" then
+          j = j + 1
+          break
+        else
+          j = j + 1
+        end
+      end
+      blank(i, math.min(j - 1, n))
+      i = j
+    else
+      out[#out + 1] = c
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
+-- `~=` is Lua 5.1's inequality and stays legal; the scan below skips it.
+local LUA53_ONLY = {
+  { "//", "floor division `//`" },
+  { "<<", "shift `<<`" },
+  { ">>", "shift `>>`" },
+  { "&",  "bitwise and `&`" },
+  { "|",  "bitwise or `|`" },
+  { "~",  "bitwise xor `~`" },
+}
+
+function TestSuiteWiring:testNoLua53OnlyOperators()
+  local files = list_lua_files()
+  if not files then
+    lu.skip("cannot list *.lua in this environment")
+  end
+
+  local hits = {}
+  for _, name in ipairs(files) do
+    local src = read_file(name)
+    if src then
+      local lineno = 0
+      for line in (strip_lua(src) .. "\n"):gmatch("([^\n]*)\n") do
+        lineno = lineno + 1
+        for _, op in ipairs(LUA53_ONLY) do
+          local from = 1
+          while true do
+            local s = line:find(op[1], from, true)
+            if not s then break end
+            from = s + #op[1]
+            if op[1] ~= "~" or line:sub(s + 1, s + 1) ~= "=" then
+              hits[#hits + 1] = name .. ":" .. lineno .. ": " .. op[2]
+            end
+          end
+        end
+      end
+    end
+  end
+
+  table.sort(hits)
+  lu.assertEquals(#hits, 0,
+    "Lua 5.3-only operator(s), a parse error on Lua 5.1/5.2 and older LuaJIT "
+      .. "(the file then fails to load and takes every later suite with it): "
+      .. table.concat(hits, "; "))
+end
