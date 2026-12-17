@@ -14,6 +14,14 @@
  * report that, so a caller does not have to know which OpenSSL it sits on.
  *
  * @module pkey.kem
+ * @see pkey.pqc_names
+ * @usage
+ *   local openssl = require('openssl')
+ *   local pkey = openssl.pkey
+ *
+ *   local key = pkey.new('ML-KEM-768')     -- needs OpenSSL 3.5+ or a provider
+ *   local ct, secret = pkey.encapsulate(pkey.get_public(key))
+ *   assert(pkey.decapsulate(key, ct) == secret)
  */
 #include "pkey.h"
 

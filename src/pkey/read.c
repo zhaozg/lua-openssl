@@ -24,8 +24,16 @@
  * For PQC algorithms (ML-DSA, ML-KEM, SLH-DSA, etc.), uses generic
  * SubjectPublicKeyInfo (PEM_read_bio_PUBKEY/d2i_PUBKEY_bio) for public keys
  * and PKCS#8 PrivateKeyInfo (d2i_PKCS8PrivateKey_bio/d2i_PrivateKey_bio)
- * for private keys.
+ * for private keys.  Those keys have no per-type branch in the switch below
+ * (the low-level readers exist only for rsa, dsa, dh and ec), so naming the
+ * algorithm in the passphrase slot is not needed: an unknown or absent type
+ * name reaches the same generic reader.
+ *
+ * The returned key is an ordinary `openssl.evp_pkey`; for a keymgmt-only
+ * algorithm its parse().type may be absent, since `EVP_PKEY_id()` is -1 for it.
+ *
  * @see pkey
+ * @see pkey.pqc_names
  */
 int
 openssl_pkey_read(lua_State *L)

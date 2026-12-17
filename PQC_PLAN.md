@@ -139,10 +139,28 @@ The new PQC-related code paths lack proper LDoc documentation (`@tparam`/`@tretu
 - [x] Replace 30+ individual `#ifdef`/`if` comparisons with a data-driven `pqc_sig_nids[]` table
 - [x] Add `evp_pkey_is_pqc_sig()` declaration to `pkey.h` for reuse by other modules
 
-#### 2.2 Add LDoc Documentation
-- [ ] Document PQC-related code paths in `src/pkey/core.c`, `new.c`, `sign.c`, `read.c`
-- [ ] Add `@tparam`/`@treturn` annotations for new function behaviors
-- [ ] Document algorithm name mappings (old OQS vs standardized NIST names)
+#### 2.2 LDoc Documentation ✅ (Completed)
+- [x] Document PQC-related code paths in `src/pkey/core.c`, `new.c`, `sign.c`, `read.c`
+- [x] Add `@tparam`/`@treturn` annotations for new function behaviors
+- [x] Document algorithm name mappings (old OQS vs standardized NIST names)
+
+  Landed as: `@table pkey.pqc_names` in `core.c` is the one place the
+  algorithm names are listed -- one line per NID, both spellings on the same
+  line where both exist (ML-DSA-44 / DILITHIUM2), with what each build
+  actually provides and why a missing entry is not proof that a name fails
+  (pkey.new() asks OBJ_txt2nid() first).  The `pkey` module block gained the
+  PQC overview and a `@usage`; `bits`, `is_private`, `parse`, `export`,
+  `ctx_new`, `ctrl` and both `__gc` gained the annotations the analyzer asked
+  for; `new()`, `read()`, `sign()`, `verify()` gained the notes about the
+  generic readers, the one-shot `EVP_DigestSign()` path and the raised-vs-
+  returned error shapes.
+
+  The NIST names carry no `@tfield` tags: LDoc splits a field name at the
+  hyphen and emits 27 duplicate bogus fields for `ML-DSA-44`.  They are a
+  plain list in the description instead.
+
+  `luajit .github/shell/analyze_ldoc.lua src/pkey`: 100% coverage, 100%
+  comment validity, 0 issues (was 90.2% validity, 5 issues).
 
 #### 2.3 KEM API (Encapsulate/Decapsulate) ✅ (Completed)
 - [x] Add `pkey.encapsulate(key)` → `ciphertext, shared_secret`
@@ -296,6 +314,7 @@ The next priorities are:
 2. **Add KEM API** for ML-KEM encapsulate/decapsulate operations ✅ (Completed)
 3. **Integrate with TLS** for PQC signature algorithms and hybrid key exchange ✅ (Completed)
 4. **Provider Management** - auto-load PQC providers, query API ✅ (Completed)
-5. **Document** the PQC capabilities with proper LDoc and usage guides
+5. **Document** the PQC capabilities with proper LDoc and usage guides — LDoc side
+   done in 2.2 (✅); a standalone usage guide is still Phase 4.1
 
 This positions lua-openssl as a practical tool for experimenting with and deploying post-quantum cryptography in Lua-based applications, while maintaining full backward compatibility with existing systems.

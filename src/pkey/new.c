@@ -115,6 +115,16 @@ err:
  *
  * Both old OQS provider names (DILITHIUM2, KYBER768, SPHINCS-SHA256) and
  * standardized NIST names (ML-DSA-44, ML-KEM-768, SLH-DSA-SHA2-128S) are supported.
+ * The name is looked up with `OBJ_txt2nid()` first and only then in the pkey
+ * name table (`pkey.pqc_names`), so a spelling the running OpenSSL knows works
+ * even when it is not in that table.  A name the build cannot supply raises
+ * "not support <alg>" from `luaL_error`, i.e. it is raised, not returned --
+ * probe with pcall(pkey.new, name) when the answer is not known in advance.
+ *
+ * Generation is `EVP_PKEY_CTX_new_id()` + `EVP_PKEY_keygen()` for these names;
+ * bits, e and eng are ignored for them.
+ *
+ * @see pkey.pqc_names
  *
  * @usage
  * -- Generate ML-DSA-44 (Dilithium2) key pair

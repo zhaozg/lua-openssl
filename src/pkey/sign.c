@@ -103,7 +103,15 @@ sign_verify_init_ctx(lua_State *L, EVP_PKEY *pkey,
  * @treturn string signed message
  * @treturn[2] nil
  * @treturn[2] string error message
+ *
+ * Where the digest is NULL the one-shot `EVP_DigestSign()` is used, so the whole
+ * message is handed to OpenSSL at once (OpenSSL 1.1.1 and newer); the
+ * ML-DSA/Falcon/SLH-DSA and EdDSA signatures come from that call.  Everything
+ * else goes through Update/Final.  The signature length is whatever the
+ * algorithm produces: 64 for Ed25519, 2420 for ML-DSA-44, 3309 for ML-DSA-65,
+ * 7856 for SLH-DSA-SHA2-128S -- the same number parse().size reports.
  * @see evp_pkey_needs_null_digest
+ * @see pkey.pqc_names
  */
 int
 openssl_sign(lua_State *L)
@@ -182,7 +190,12 @@ openssl_sign(lua_State *L)
  * @treturn boolean true for pass verify
  * @treturn[2] nil
  * @treturn[2] string error message
+ *
+ * A wrong signature is not an error: it answers false, with nothing raised.
+ * The nil, message pair is reserved for a context that could not be set up
+ * at all (unknown algorithm name, unusable key).
  * @see evp_pkey_needs_null_digest
+ * @see pkey.pqc_names
  */
 int
 openssl_verify(lua_State *L)
