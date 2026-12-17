@@ -236,6 +236,30 @@ ossl_fips_mode_set(int on)
 #endif
 }
 
+/* ---------------------------------------------------------------------------
+ * Key type name for keymgmt-only keys
+ *
+ * A key read back from DER/PEM on OpenSSL 3.x is keymgmt data with no legacy
+ * EVP_PKEY_ASN1_METHOD, so EVP_PKEY_id() answers -1 and every NID lookup in
+ * openssl_pkey_parse() comes back empty.  EVP_PKEY_get0_type_name() knows the
+ * keymgmt name, which is the spelling pkey.new() accepts.  Below 3.0 there is
+ * no keymgmt and no such key, and LibreSSL never grew the function, so both
+ * answer NULL and the caller keeps using its NID tables.
+ * ------------------------------------------------------------------------- */
+
+const char *
+ossl_pkey_type_name(const EVP_PKEY *pkey)
+{
+#if defined(LUAOPENSSL_HAVE_EVP_PKEY_TYPE_NAME)
+  if (pkey == NULL)
+    return NULL;
+  return EVP_PKEY_get0_type_name(pkey);
+#else
+  (void)pkey;
+  return NULL;
+#endif
+}
+
 
 /* Below are the shims needed by pre-1.1.0 (1.0.2 included) only: in those
  * releases the structs are public and references are bumped by hand with

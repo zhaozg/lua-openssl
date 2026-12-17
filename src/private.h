@@ -307,6 +307,28 @@ int ossl_rt_has_object(const char *name); /* OBJ_txt2nid(name) != NID_undef   */
 #define LUAOPENSSL_HAVE_EVP_KEM 1
 #endif
 
+/* EVP_PKEY_get0_type_name() -- the name a keymgmt-only key answers to.
+ *
+ * Since 3.0 a key can exist as keymgmt data alone, with no legacy
+ * EVP_PKEY_ASN1_METHOD behind it: a private key read back from DER/PEM is the
+ * usual case, and then EVP_PKEY_id() answers -1, so no NID lookup (our
+ * standard_name2type table, OBJ_nid2sn, OBJ_nid2ln) can name the algorithm.
+ * EVP_PKEY_get0_type_name() returns the keymgmt name instead -- "ML-DSA-44",
+ * "ML-KEM-768" -- which is exactly the spelling pkey.new() takes and
+ * pkey.pqc_names lists, so parse().type reads the same before and after an
+ * export/read round trip.  ossl_pkey_type_name() in compat.c is the single
+ * entry point; there is no header macro naming this function, so the version
+ * number decides here for the same reason as the FIPS block above.
+ * LibreSSL has neither keymgmt nor the function (checked on 4.3). */
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L && !defined(LIBRESSL_VERSION_NUMBER)
+#define LUAOPENSSL_HAVE_EVP_PKEY_TYPE_NAME 1
+#endif
+
+/* Keymgmt name of the key, or NULL when this build cannot tell (below 3.0, or a
+ * legacy-only key with no keymgmt behind it).  Does not touch the error queue.
+ * Callers fall back to the NID tables on NULL. */
+const char *ossl_pkey_type_name(const EVP_PKEY *pkey);
+
 /* FIPS mode.
  * Below 3.0 the process-wide switch is FIPS_mode() / FIPS_mode_set().  OpenSSL
  * 3.0 removed both and expects the caller to select the fips property through

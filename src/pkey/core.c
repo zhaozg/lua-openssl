@@ -186,6 +186,22 @@ static const OSSL_ITEM standard_name2type[] = {
   { EVP_PKEY_KYBER1024, "ML-KEM-1024" },
 #endif
 
+/* No release defines EVP_PKEY_KYBER* (oqsprovider headers aside), so on a
+ * stock build everything above compiles out -- but the NIDs do exist in
+ * obj_mac.h on 3.5, 4.0 and Tongsuo, and they are what EVP_PKEY_id() returns
+ * for a freshly generated ML-KEM key.  Without these the same key was named by
+ * OBJ_nid2sn() as "id-alg-ml-kem-768" while the copy read back from DER said
+ * "ML-KEM-768". */
+#ifdef NID_ML_KEM_512
+  { NID_ML_KEM_512,  "ML-KEM-512"  },
+#endif
+#ifdef NID_ML_KEM_768
+  { NID_ML_KEM_768,  "ML-KEM-768"  },
+#endif
+#ifdef NID_ML_KEM_1024
+  { NID_ML_KEM_1024, "ML-KEM-1024" },
+#endif
+
 /* Falcon */
 #ifdef EVP_PKEY_FALCON
   { EVP_PKEY_FALCON,    "FALCON"      },
@@ -296,6 +312,51 @@ luaopenssl_pkey_type2name(int type)
   }
 
   return ret;
+}
+
+/* The type name of a key, spelled the way this module itself spells it.
+ *
+ * The NID is asked first, exactly as before 3.0 -- an SM2 key made through the
+ * EC keymgmt reports "EC" as its keymgmt name on 3.x while EVP_PKEY_id() says
+ * NID_sm2, and the module has always called that SM2.
+ *
+ * When the NID names nothing, 3.x can still answer: a key read back from
+ * DER/PEM carries keymgmt data only, EVP_PKEY_id() is -1, and every NID lookup
+ * comes back empty -- that is what left parse().type out for PQC keys that
+ * had been exported once.  ossl_pkey_type_name() returns the keymgmt name then
+ * (NULL below 3.0 and on LibreSSL, which have no keymgmt and no such key).  It
+ * is OpenSSL's own spelling -- SLH-DSA-SHA2-128s, with a lowercase parameter
+ * letter -- so where that spelling resolves to a NID our table knows, the
+ * table's spelling is used instead: info.type then reads the same for a key
+ * fresh from pkey.new() and for one read back from DER.
+ *
+ * OBJ_nid2sn() / OBJ_nid2ln() remain the last resort for a NID nobody listed.
+ * NULL when nothing can name the key; the caller then leaves "type" out.
+ */
+static const char *
+pkey_type_name(EVP_PKEY *pkey, int typ)
+{
+  const char *tname = NULL;
+
+  if (typ > 0) {
+    tname = luaopenssl_pkey_type2name(typ);
+    if (tname == NULL)
+      tname = OBJ_nid2sn(typ);
+    if (tname == NULL)
+      tname = OBJ_nid2ln(typ);
+  }
+
+  if (tname == NULL) {
+    tname = ossl_pkey_type_name(pkey);
+    if (tname != NULL) {
+      int         nid = OBJ_txt2nid(tname);
+      const char *alt = nid != NID_undef ? luaopenssl_pkey_type2name(nid) : NULL;
+      if (alt != NULL)
+        tname = alt;
+    }
+  }
+
+  return tname;
 }
 
 /* ========================================================================
@@ -680,13 +741,18 @@ openssl_pkey_get_public(lua_State *L)
  *  For PQC algorithms (ML-DSA, ML-KEM, SLH-DSA, etc.) the fields come from
  *  the OpenSSL 3.x PARAM API and are present only when the key answers for
  *  them:
- *    - `type`: algorithm name, e.g. "ML-DSA-44" (absent for a keymgmt-based key,
- *      such as one read back from DER/PEM, where `EVP_PKEY_id()` is -1)
+ *    - `type`: algorithm name, e.g. "ML-DSA-44"
  *    - `algorithm`: `OSSL_PKEY_PARAM_ALGORITHM_ID`, when the provider offers it
  *    - `pub_key_raw`: raw public key bytes, `OSSL_PKEY_PARAM_PUB_KEY`
  *    - `security_bits`: security strength in bits, `OSSL_PKEY_PARAM_SECURITY_BITS`
  *  A freshly generated ML-DSA-44 key reports bits 10496, size 2420 (the
  *  signature size), `security_bits` 128 and a `pub_key_raw` of the public key.
+ *
+ *  `type` is the name the `pkey` module itself uses -- the one pkey.new() takes
+ *  and pkey.pqc_names lists -- and it reads the same for a key from pkey.new()
+ *  and for one read back from DER/PEM.  A key read back is keymgmt data with
+ *  `EVP_PKEY_id()` == -1, so the name there comes from the keymgmt itself, not
+ *  from a NID (see pkey_type_name()).
  * @usage
  * local info = key:parse()
  * print(info.type, info.bits, info.size)
@@ -698,25 +764,21 @@ openssl_pkey_parse(lua_State *L)
 {
   EVP_PKEY *pkey = CHECK_OBJECT(1, EVP_PKEY, "openssl.evp_pkey");
   int       typ = EVP_PKEY_id(pkey);
+  int       have_type;
 
   lua_newtable(L);
 
   AUXILIAR_SET(L, -1, "bits", EVP_PKEY_bits(pkey), integer);
   AUXILIAR_SET(L, -1, "size", EVP_PKEY_size(pkey), integer);
 
-  /* Get type name: first try our lookup table, then fall back to OBJ_nid2sn */
+  /* Type name; see pkey_type_name() for where it comes from.  Reading it
+   * through the keymgmt name is what makes a key read back from DER/PEM name
+   * itself: EVP_PKEY_id() is -1 there and the NID tables know nothing. */
   {
-    const char *tname = luaopenssl_pkey_type2name(typ);
-    if (tname == NULL) {
-      /* For unknown types (e.g., PQC algorithms on OpenSSL 3.5+),
-       * try to get the short name from the NID */
-      tname = OBJ_nid2sn(typ);
-    }
-    if (tname == NULL) {
-      /* Last resort: use the long name */
-      tname = OBJ_nid2ln(typ);
-    }
-    AUXILIAR_SET(L, -1, "type", tname, string);
+    const char *tname = pkey_type_name(pkey, typ);
+    if (tname != NULL)
+      AUXILIAR_SET(L, -1, "type", tname, string);
+    have_type = (tname != NULL);
   }
 
   switch (typ) {
@@ -776,8 +838,13 @@ openssl_pkey_parse(lua_State *L)
       if (EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_ALGORITHM_ID,
                                           alg_name, sizeof(alg_name), &alg_len)) {
         AUXILIAR_SET(L, -1, "algorithm", alg_name, string);
-        /* Also update the "type" field with the actual algorithm name */
-        AUXILIAR_SET(L, -1, "type", alg_name, string);
+        /* Only a last resort for "type": it is already the keymgmt name on
+         * 3.x, and the provider's algorithm-id string is not the spelling
+         * pkey.new() answers to. */
+        if (!have_type) {
+          AUXILIAR_SET(L, -1, "type", alg_name, string);
+          have_type = 1;
+        }
       }
 
       /* Try to get public key raw bytes for display */

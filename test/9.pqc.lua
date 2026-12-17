@@ -278,6 +278,54 @@ function TestPQCOperations:test_pqc_key_parse()
   lu.assertEquals(pub_info.bits, info.bits, "Public key bits should match")
 end
 
+-- A key read back from DER/PEM on 3.x is keymgmt data with no legacy ASN.1
+-- method: EVP_PKEY_id() answers -1 there, so every NID lookup comes back
+-- empty and parse().type used to be missing on exactly that copy while the
+-- generated key still reported a name.  Two things are checked: the name
+-- survives the round trip, and it is a real name rather than the OID short
+-- name "id-alg-ml-kem-768" that OBJ_nid2sn() gives for the ML-KEM NIDs
+-- (no release defines the EVP_PKEY_ML_KEM_* aliases the name table used to
+-- be keyed on, so a fresh ML-KEM key was named that way).
+function TestPQCOperations:test_parse_type_survives_round_trip()
+  local algs = { self.sig_alg, self.kem_alg }
+  local tested = 0
+
+  for _, alg in ipairs(algs) do
+    if alg then
+      tested = tested + 1
+      local key = pkey.new(alg)
+      lu.assertNotNil(key, "Should generate " .. alg .. " key")
+
+      local before = key:parse()
+      lu.assertNotNil(before.type, alg .. " key should report a type")
+      lu.assertNil(before.type:match("^id%-alg"),
+        alg .. " should be named by its algorithm name, not " .. before.type)
+
+      local pem = key:export("pem", false)
+      lu.assertNotNil(pem, "Should export " .. alg .. " private key")
+      local back = pkey.read(pem, true)
+      lu.assertNotNil(back, "Should read back " .. alg .. " private key")
+
+      local after = back:parse()
+      lu.assertNotNil(after.type, "Re-imported " .. alg .. " key should still report a type")
+      -- compare case-insensitively: a provider is free to spell its own
+      -- name in another case, the algorithm is the same
+      lu.assertEquals(after.type:lower(), before.type:lower(),
+        "type should survive an export/read round trip")
+
+      -- the reported name is one pkey.new() takes
+      local ok, made = pcall(pkey.new, before.type)
+      lu.assertTrue(ok and made ~= nil, "pkey.new('" .. tostring(before.type) .. "') should work")
+
+      print(string.format("  %s: parse().type = %s, same after round trip", alg, before.type))
+    end
+  end
+
+  if tested == 0 then
+    lu.skip("no PQC algorithm available to round-trip")
+  end
+end
+
 -- Test suite for provider-based PQC loading
 TestPQCProvider = {}
 

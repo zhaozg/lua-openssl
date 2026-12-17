@@ -29,8 +29,10 @@
  * algorithm in the passphrase slot is not needed: an unknown or absent type
  * name reaches the same generic reader.
  *
- * The returned key is an ordinary `openssl.evp_pkey`; for a keymgmt-only
- * algorithm its parse().type may be absent, since `EVP_PKEY_id()` is -1 for it.
+ * The returned key is an ordinary `openssl.evp_pkey`.  Such a key is keymgmt
+ * data with no legacy ASN.1 method behind it, so `EVP_PKEY_id()` answers -1:
+ * its parse().type comes from the keymgmt name instead and still reads
+ * "ML-KEM-768" and friends, the same as for a generated key.
  *
  * @see pkey
  * @see pkey.pqc_names

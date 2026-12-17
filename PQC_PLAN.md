@@ -58,8 +58,24 @@ The one-shot API (`EVP_DigestSign`/`EVP_DigestVerify`) is used for these algorit
 #### 1.5 Key Parsing (`src/pkey/core.c`)
 
 `openssl_pkey_parse()` now handles unknown key types (including PQC) with:
-- Fallback to `OBJ_nid2sn()`/`OBJ_nid2ln()` for type name
+- Type name via `pkey_type_name()`: NID first (what pre-3.0 has always done, and
+  what SM2 needs -- an SM2 key made through the EC keymgmt reports "EC" as its
+  keymgmt name), then the keymgmt name through `ossl_pkey_type_name()`
+  (`EVP_PKEY_get0_type_name()`, 3.0+ only) normalized back to this module's
+  spelling, then `OBJ_nid2sn()`/`OBJ_nid2ln()`
 - OpenSSL 3.x PARAM API extraction: `OSSL_PKEY_PARAM_ALGORITHM_ID`, `OSSL_PKEY_PARAM_PUB_KEY`, `OSSL_PKEY_PARAM_SECURITY_BITS`
+
+Why the keymgmt name matters: a key read back from DER/PEM is keymgmt data with
+no legacy ASN.1 method, so `EVP_PKEY_id()` answers -1 and every NID lookup comes
+back empty -- `parse().type` was simply missing on that copy while the generated
+key still reported a name.  Covered by `test_parse_type_survives_round_trip` in
+`test/9.pqc.lua` (fails without the fix).
+
+The ML-KEM rows of `standard_name2type[]` were keyed on `EVP_PKEY_KYBER*`, which
+**no** release defines (oqsprovider headers aside), so on a stock build they
+compiled out and a fresh ML-KEM key was named by `OBJ_nid2sn()` as
+"id-alg-ml-kem-768".  The `NID_ML_KEM_*` constants exist in `obj_mac.h` on 3.5,
+4.0 and Tongsuo, so the rows are now keyed on those too.
 
 #### 1.6 Key Reading (`src/pkey/read.c`)
 
