@@ -594,14 +594,16 @@ const EVP_CIPHER* get_cipher(lua_State* L, int idx, const char* def_alg);
 /* cipher.get()/digest.get(): the argument was accepted but the algorithm is
  * not in this build -- pushes nil, message, "absent"|"unknown" (ROADMAP R-07). */
 int openssl_push_algorithm_missing(lua_State*L, int idx, int is_cipher);
-/* src/misc.c: one owning reference per fetch, counted by object.  OpenSSL
- * hands the same EVP_MD/EVP_CIPHER to every caller that fetches the same
- * algorithm, so N fetches need N frees -- see the block at the end of misc.c.
- * up() in the fetch path after push_object(), down() in the __gc: it answers
- * whether this userdata still owes a release (0 for a borrowed object). */
+/* src/misc.c: one owning reference per handle, counted by object.  OpenSSL
+ * hands the same EVP_MD/EVP_CIPHER/OSSL_PROVIDER to every caller that asks
+ * for the same thing, so N handles need N releases -- see the block at the
+ * end of misc.c.  up() after push_object() in the fetch/load path, down() in
+ * the __gc (and in provider:unload(), so unload() then __gc is one unload):
+ * down() answers whether this userdata still owes a release, 0 when the
+ * object was borrowed or already given back. */
 #if (OPENSSL_VERSION_NUMBER >= 0x30000000L) && !defined(LIBRESSL_VERSION_NUMBER)
-void openssl_fetched_ref_up(lua_State* L, const void* object);
-int openssl_fetched_ref_down(lua_State* L, const void* object);
+void openssl_shared_ref_up(lua_State* L, const void* object);
+int openssl_shared_ref_down(lua_State* L, const void* object);
 #endif
 /* body shared by cipher.get() and digest.get(); is_cipher picks the lookup */
 int openssl_algorithm_get(lua_State*L, int is_cipher);

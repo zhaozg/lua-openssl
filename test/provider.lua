@@ -180,6 +180,66 @@ function TestProvider:test_multiple_providers()
   prov2:unload()
 end
 
+-- Every previous case ends with `prov:unload()` "to avoid memory leak", and
+-- that was the only way: __gc was `(void)prov;` and never gave the reference
+-- back, so `provider.load('default')` followed by collectgarbage() left the
+-- OSSL_PROVIDER to OPENSSL_cleanup, which does not free a provider whose
+-- use count is still up.  Valgrind and ASan both reported it -- 232 direct
+-- bytes (606 in 10 allocations with the indirection) on every run.
+--
+-- What a Lua test can assert is that the reference is not *double* dropped
+-- either: a handle that already called unload() must not be unloaded again by
+-- its __gc, and two handles on the same provider are two references.
+function TestProvider:test_load_then_gc_without_unload()
+  local prov = provider.load('default')
+  lu.assertNotNil(prov, "Should load default provider")
+  lu.assertEquals(prov:name(), 'default')
+
+  prov = nil
+  collectgarbage('collect')
+  collectgarbage('collect')
+
+  -- the provider is still usable: the reference went back to the store, not
+  -- to zero
+  local digest = openssl.digest.get('sha256')
+  lu.assertEquals(#digest:digest("still here"), 32)
+end
+
+function TestProvider:test_unload_then_gc_is_not_a_second_unload()
+  local prov = provider.load('default')
+  lu.assertNotNil(prov, "Should load default provider")
+  lu.assertTrue(prov:unload(), "Explicit unload should succeed")
+
+  -- __gc runs after an explicit unload: it must find the reference already
+  -- given back and do nothing.  A second OSSL_PROVIDER_unload() here is a
+  -- use-after-free, which the sanitizer runs pick up as a crash.
+  prov = nil
+  collectgarbage('collect')
+  collectgarbage('collect')
+
+  local digest = openssl.digest.get('sha256')
+  lu.assertEquals(#digest:digest("still here"), 32)
+end
+
+function TestProvider:test_two_handles_are_two_references()
+  local first = provider.load('default')
+  local second = provider.load('default')
+  lu.assertNotNil(first, "First load should succeed")
+  lu.assertNotNil(second, "Second load should succeed")
+
+  -- collecting one handle drops one reference; the other still holds its own
+  first = nil
+  collectgarbage('collect')
+  collectgarbage('collect')
+
+  lu.assertEquals(second:name(), 'default', "Survivor still holds a reference")
+  lu.assertTrue(second:available(), "Survivor is still available")
+
+  second = nil
+  collectgarbage('collect')
+  collectgarbage('collect')
+end
+
 function TestProvider:test_provider_with_digest()
   local prov = provider.load('default')
   lu.assertNotNil(prov, "Should load default provider")

@@ -67,6 +67,12 @@ static int openssl_provider_load(lua_State *L)
 
   if (prov != NULL) {
     PUSH_OBJECT(prov, "openssl.provider");
+    /* load() acquired one reference and this handle owns it: __gc gives it
+     * back (openssl_shared_ref_* in misc.c).  retain=true is the documented
+     * exception -- that reference is meant to outlive the handle, so nothing
+     * is counted and __gc leaves it alone. */
+    if (!retain)
+      openssl_shared_ref_up(L, prov);
     return 1;
   }
 
@@ -198,7 +204,12 @@ Unload a provider
 static int openssl_provider_unload(lua_State *L)
 {
   OSSL_PROVIDER *prov = CHECK_OBJECT(1, OSSL_PROVIDER, "openssl.provider");
-  int ret = OSSL_PROVIDER_unload(prov);
+  int ret;
+
+  /* Whatever __gc would have done, this does now: drop the claim so a later
+   * __gc does not unload a second time. */
+  (void)openssl_shared_ref_down(L, prov);
+  ret = OSSL_PROVIDER_unload(prov);
 
   lua_pushboolean(L, ret);
   return 1;
@@ -278,10 +289,13 @@ static int openssl_provider_get(lua_State *L)
   const char *name = luaL_checkstring(L, 1);
 
   if (OSSL_PROVIDER_available(NULL, name)) {
-    /* Try to get the provider without incrementing refcount */
+    /* OSSL_PROVIDER_load() does raise the use count -- the comment this
+     * replaces claimed otherwise -- so the handle owns that reference and
+     * __gc must drop it. */
     OSSL_PROVIDER *prov = OSSL_PROVIDER_load(NULL, name);
     if (prov != NULL) {
       PUSH_OBJECT(prov, "openssl.provider");
+      openssl_shared_ref_up(L, prov);
       return 1;
     }
   }
@@ -299,9 +313,17 @@ Provider object garbage collection
 static int openssl_provider_gc(lua_State *L)
 {
   OSSL_PROVIDER *prov = CHECK_OBJECT(1, OSSL_PROVIDER, "openssl.provider");
-  /* Note: We don't automatically unload here as the provider might be in use
-     Users should explicitly call unload() if needed */
-  (void)prov;
+
+  /* This handle holds one reference from load()/get() (a retained provider
+   * was never counted), and dropping the handle has to give it back: a
+   * provider still in use at OPENSSL_cleanup is deliberately not freed, so
+   * `provider.load('default')` followed by collectgarbage() used to leave
+   * the OSSL_PROVIDER behind -- 232 bytes definitely lost, the record the
+   * Valgrind and ASan jobs reported.  unload() clears the claim first, so an
+   * explicit unload is never undone a second time here. */
+  if (openssl_shared_ref_down(L, prov))
+    OSSL_PROVIDER_unload(prov);
+
   return 0;
 }
 
@@ -405,7 +427,13 @@ static int openssl_provider_query_pqc(lua_State *L)
     NULL
   };
 
-  /* Optional: try loading providers from argument list first */
+  /* Optional: try loading providers from argument list first.  The probing
+   * below needs them active, so the references are kept for the length of
+   * this call and dropped on the way out -- the result used to be discarded,
+   * which leaked one reference per provider named. */
+  OSSL_PROVIDER *loaded[8] = { NULL };
+  int nloaded = 0;
+
   if (!lua_isnone(L, 1)) {
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_pushnil(L);
@@ -413,7 +441,13 @@ static int openssl_provider_query_pqc(lua_State *L)
       if (lua_type(L, -1) == LUA_TSTRING) {
         const char *prov_name = lua_tostring(L, -1);
         /* Try to load the provider, don't retain */
-        OSSL_PROVIDER_try_load(NULL, prov_name, 1);
+        OSSL_PROVIDER *p = OSSL_PROVIDER_try_load(NULL, prov_name, 1);
+        if (p != NULL) {
+          if (nloaded < (int)(sizeof(loaded) / sizeof(loaded[0])))
+            loaded[nloaded++] = p;
+          else
+            OSSL_PROVIDER_unload(p); /* more names than slots: give it right back */
+        }
       }
       lua_pop(L, 1);
     }
@@ -442,6 +476,11 @@ static int openssl_provider_query_pqc(lua_State *L)
     }
     EVP_PKEY_CTX_free(ctx);
   }
+
+  /* the handles we opened above go away with this call, not with the array
+   * of names we hand back */
+  while (nloaded > 0)
+    OSSL_PROVIDER_unload(loaded[--nloaded]);
 
   return 1;
 }
@@ -511,8 +550,11 @@ static int openssl_provider_load_pqc(lua_State *L)
       }
 
       if (has_pqc) {
-        /* Provider has PQC algorithms, push as userdata */
+        /* Provider has PQC algorithms, push as userdata.  The table owns the
+         * reference the try_load() above acquired, so count it: dropping the
+         * entry has to unload it. */
         PUSH_OBJECT(prov, "openssl.provider");
+        openssl_shared_ref_up(L, prov);
         lua_setfield(L, -2, name);
       } else {
         /* No PQC algorithms, unload it */

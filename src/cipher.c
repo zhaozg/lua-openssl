@@ -133,7 +133,7 @@ static int openssl_cipher_fetch(lua_State *L)
     /* One owning reference: this userdata's __gc drops exactly this one.
      * A second fetch of the same cipher returns the same EVP_CIPHER with the
      * refcount at 2, and both userdata must free -- see misc.c. */
-    openssl_fetched_ref_up(L, cipher);
+    openssl_shared_ref_up(L, cipher);
     return 1;
   }
 
@@ -176,7 +176,7 @@ static int openssl_cipher_gc(lua_State *L)
 
   /* Only a userdata that came out of cipher.fetch() holds a reference;
    * cipher.get() borrows the library's own object and must free nothing. */
-  if (openssl_fetched_ref_down(L, cipher))
+  if (openssl_shared_ref_down(L, cipher))
     EVP_CIPHER_free(cipher);
 
   return 0;

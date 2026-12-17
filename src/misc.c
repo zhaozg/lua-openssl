@@ -136,7 +136,7 @@ openssl_is_null_digest_name(const char *name)
  * chain instead, driving a throwaway EVP_PKEY_CTX -- more machinery than the
  * question needs, and it had to pay for the answer.  The 248 bytes valgrind
  * reported around then turned out not to come from it: that leak was the
- * fetch marker in digest.c/cipher.c, see openssl_fetched_ref_* below.  A
+ * fetch marker in digest.c/cipher.c, see openssl_shared_ref_* below.  A
  * default-digest helper still has no business building a ctx.)
  */
 #if defined(OPENSSL_SUPPORT_SM2)
@@ -546,15 +546,16 @@ bin2hex(const unsigned char *src, char *dst, int len)
   return i * 2;
 }
 /* ---------------------------------------------------------------------------
- * Who owns a fetched algorithm, and how many of us there are
+ * Who owns a shared OpenSSL object, and how many of us there are
  *
  * EVP_MD_fetch() and EVP_CIPHER_fetch() hand back one reference the caller
  * owns -- and OpenSSL hands the *same object* to every caller that names the
  * same algorithm: fetch "SHA256" twice and the refcount is 2, not two
- * objects.  Each result gets its own Lua userdata, so each userdata's __gc
- * has to drop one reference.  Anything else leaves a reference behind for
- * good, and a fetched EVP_MD is 248 bytes that no later call will ever
- * release.
+ * objects.  OSSL_PROVIDER_load() is the same deal: the second load of
+ * "default" returns the provider that is already there, one count higher.
+ * Each Lua handle owns one of those references, so each userdata's __gc has
+ * to drop exactly one.  Anything else leaves a reference behind for good,
+ * and a fetched EVP_MD is 248 bytes that no later call will ever release.
  *
  * The marker in the registry used to be a boolean keyed by the pointer.
  * That says "somebody owns this", which is not the question the __gc has to
@@ -574,12 +575,16 @@ bin2hex(const unsigned char *src, char *dst, int len)
  * A count is the whole fix.  It is still keyed by the pointer, so the
  * single-owner case costs exactly what it did before, and borrowed objects
  * (digest.get(), cipher.get(): never counted) still free nothing.
+ *
+ * Three classes use it: evp_digest and evp_cipher (fetch), and
+ * openssl.provider (load/get/load_pqc -- plus unload(), which gives the
+ * reference back itself so the __gc has nothing left to do).
  * ------------------------------------------------------------------------- */
 
 #if (OPENSSL_VERSION_NUMBER >= 0x30000000L) && !defined(LIBRESSL_VERSION_NUMBER)
-/* Push_object() of a freshly fetched algorithm: one more owner to account for. */
+/* Push_object() of an object OpenSSL shares: one more owner to account for. */
 void
-openssl_fetched_ref_up(lua_State *L, const void *object)
+openssl_shared_ref_up(lua_State *L, const void *object)
 {
   int owners = 0;
 
@@ -594,7 +599,7 @@ openssl_fetched_ref_up(lua_State *L, const void *object)
 /* A userdata is going away: drop its reference.  Returns 1 when the object
  * must now be released (this userdata owned it), 0 when it was borrowed. */
 int
-openssl_fetched_ref_down(lua_State *L, const void *object)
+openssl_shared_ref_down(lua_State *L, const void *object)
 {
   int owners = 0;
 
