@@ -148,3 +148,18 @@ mOKp8Jla1BibEZf14+/HqCi2hnZUiEXh
   lu.assertEquals(r:count(), #r)
   lu.assertEquals(#r, 2)
 end
+
+-- crl.new() used to compare the value X509_CRL_sign() returned -- the length
+-- of the signature -- against EVP_PKEY_size(), which only holds for the
+-- fixed-length algorithms.  An EC key therefore could not sign a CRL at all,
+-- while crl:sign() (which checks for a positive result) could.
+function TestCRL:testNewWithECKey()
+  local key = assert(openssl.pkey.new("ec", "prime256v1"))
+  local subject = openssl.x509.name.new({ { commonName = "EC CRL" } })
+  local req = assert(csr.new(subject, key))
+  local cacert = assert(req:to_x509(key, 365))
+
+  local list, err = crl.new({ { sn = 1, time = os.time() } }, cacert, key)
+  lu.assertNotNil(list, "an EC key must be able to sign a CRL: " .. tostring(err))
+  lu.assertTrue(list:verify(key), "the CRL must verify under the EC key")
+end

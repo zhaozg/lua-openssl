@@ -87,6 +87,71 @@ get_digest(lua_State *L, int idx, const char *alg)
   return md;
 }
 
+/* ---------------------------------------------------------------------------
+ * "which digest does this key want?"
+ *
+ * A signature algorithm can carry its own hash.  EdDSA (Ed25519/Ed448) and
+ * the PQC signature algorithms (ML-DSA, SLH-DSA, Falcon) hash internally and
+ * must be handed a NULL EVP_MD; SM2 signs SM3 for the same reason.  Passing
+ * SHA256 to them is not a "wrong digest" the caller can fix by trying
+ * another one -- EVP_DigestSignInit() refuses the pair outright, so
+ * X509_sign(), X509_REQ_sign() and X509_CRL_sign() fail with an error nobody
+ * can act on.
+ *
+ * Every call site used to ask get_digest(L, i, "sha256") and therefore an
+ * ML-DSA or SM2 certificate could not be produced from Lua at all, while
+ * pkey:sign() -- which had the same check bolted on locally in
+ * src/pkey/sign.c -- signed a plain message with the very same key.
+ *
+ * The knowledge lives in evp_pkey_needs_null_digest() (src/pkey/core.c) and
+ * openssl_pkey_is_sm2() (src/pkey.c); nothing here compares version numbers.
+ * ------------------------------------------------------------------------- */
+
+/* Spellings that mean "no digest" where OpenSSL accepts them: the command
+ * line writes NULL, other bindings write "none".  Recognised only where a key
+ * is involved (get_digest_for_pkey()); digest.new("NULL") still resolves
+ * through the object database to EVP_md_null() exactly as before. */
+static int
+openssl_is_null_digest_name(const char *name)
+{
+  return name != NULL && (strcasecmp(name, "NULL") == 0 || strcasecmp(name, "none") == 0);
+}
+
+/* The digest a key signs with when the caller did not name one:
+ *   EdDSA / ML-DSA / SLH-DSA / Falcon / keymgmt-only  -> NULL (hashes inside)
+ *   SM2                                                -> SM3
+ *   everything else                                    -> def_alg
+ *
+ * NULL is a valid answer here and not a failed lookup: the callers below
+ * must not turn it into an argument error. */
+const EVP_MD *
+openssl_pkey_default_digest(EVP_PKEY *pkey, const char *def_alg)
+{
+  if (pkey != NULL) {
+    if (evp_pkey_needs_null_digest(pkey)) return NULL;
+#if defined(OPENSSL_SUPPORT_SM2)
+    if (openssl_pkey_is_sm2(pkey)) return EVP_sm3();
+#endif
+  }
+  return def_alg != NULL ? EVP_get_digestbyname(def_alg) : NULL;
+}
+
+/* get_digest() for the call sites where a key does the signing: no argument
+ * means "whatever this key uses", an explicit one is honoured -- including
+ * the literal "NULL"/"none" a PQC or EdDSA caller has to be able to write
+ * down.  Returns NULL when no digest is to be used. */
+const EVP_MD *
+get_digest_for_pkey(lua_State *L, int idx, const char *def_alg, EVP_PKEY *pkey)
+{
+  if (lua_isnoneornil(L, idx))
+    return openssl_pkey_default_digest(pkey, def_alg);
+
+  if (lua_type(L, idx) == LUA_TSTRING && openssl_is_null_digest_name(lua_tostring(L, idx)))
+    return NULL;
+
+  return get_digest(L, idx, def_alg);
+}
+
 const EVP_CIPHER *
 opt_cipher(lua_State *L, int idx, const char *alg)
 {

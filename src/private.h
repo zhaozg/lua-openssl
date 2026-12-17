@@ -551,6 +551,22 @@ BIO* load_bio_object(lua_State* L, int idx);
 int  bio_is_der(BIO* bio);
 const EVP_MD* opt_digest(lua_State* L, int idx, const char* def_alg);
 const EVP_MD* get_digest(lua_State* L, int idx, const char* def_alg);
+/* ---- "which digest does this key want?" -- see the long comment in misc.c ----
+ *
+ * evp_pkey_needs_null_digest() and evp_pkey_is_pqc_sig() live in pkey/core.c,
+ * openssl_pkey_is_sm2() in pkey.c.  They were declared in pkey/pkey.h, which
+ * only the pkey module includes; the X.509 family needs them too, so the
+ * declarations moved here and pkey/pkey.h points at this block. */
+int evp_pkey_is_pqc_sig(EVP_PKEY* pkey);
+int evp_pkey_needs_null_digest(EVP_PKEY* pkey);
+#if defined(OPENSSL_SUPPORT_SM2)
+int openssl_pkey_is_sm2(const EVP_PKEY* pkey);
+#endif
+/* src/misc.c: the digest to sign with when the caller named none (NULL when
+ * the key hashes internally, SM3 for SM2, def_alg otherwise), and the
+ * Lua-facing picker that also honours an explicit "NULL"/"none". */
+const EVP_MD* openssl_pkey_default_digest(EVP_PKEY* pkey, const char* def_alg);
+const EVP_MD* get_digest_for_pkey(lua_State* L, int idx, const char* def_alg, EVP_PKEY* pkey);
 const EVP_CIPHER* opt_cipher(lua_State* L, int idx, const char* def_alg);
 const EVP_CIPHER* get_cipher(lua_State* L, int idx, const char* def_alg);
 /* cipher.get()/digest.get(): the argument was accepted but the algorithm is

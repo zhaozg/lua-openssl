@@ -488,3 +488,124 @@ function TestPQCKEM:test_kem_key_export_import()
   print(string.format("  %s KEM export/import round-trip passed", self.kem_alg))
 end
 
+--[[
+X.509 with a PQC key.
+
+A PQC signature algorithm hashes inside itself: EVP_DigestSignInit() wants a
+NULL EVP_MD, not SHA256.  Every X.509 signer used to hand it "sha256" anyway,
+so req:sign(), req:to_x509(), cert:sign() and crl:sign() all failed for an
+ML-DSA key -- with whatever the provider probes had left in the error queue
+("could not load the shared library") as the message -- while pkey:sign()
+signed a bare message with the very same key without complaint.
+
+These cases sign the whole X.509 family with the first PQC signature algorithm
+this build offers, and assert the failure mode of a digest the key refuses is
+still reported as a digest problem.
+]]
+TestPQCX509 = {}
+
+function TestPQCX509:setUp()
+  self.alg = nil
+  for _, alg in ipairs(PQC_ALGORITHMS) do
+    if is_alg_available(alg) then
+      local u = alg:upper()
+      if u:match("DILITHIUM") or u:match("ML%-DSA") or u:match("FALCON")
+         or u:match("SPHINCS") or u:match("SLH%-DSA") then
+        self.alg = alg
+        break
+      end
+    end
+  end
+end
+
+function TestPQCX509:test_self_signed_certificate()
+  lu.assertNotNil(self.alg, "Need at least one PQC signature algorithm available")
+  if not self.alg then return end
+
+  local key = pkey.new(self.alg)
+  local req = openssl.x509.req.new(openssl.x509.name.new({ { CN = "pqc req" } }))
+  req:public(key)
+
+  -- no digest argument at all: the key decides, and it decides "none"
+  local ok, err = req:sign(key)
+  lu.assertTrue(ok, string.format("%s req:sign failed: %s", self.alg, tostring(err)))
+  lu.assertTrue(req:verify(), "the request must verify under its own public key")
+
+  local cert, cerr = req:to_x509(key, 30)
+  lu.assertNotNil(cert, string.format("%s req:to_x509 failed: %s", self.alg, tostring(cerr)))
+  lu.assertTrue(cert:verify(key), "the certificate must verify under the signing key")
+
+  -- and it survives export/import, i.e. the AlgorithmIdentifier is well formed
+  local back = openssl.x509.read(cert:export())
+  lu.assertNotNil(back, "the certificate must read back from PEM")
+  lu.assertTrue(back:verify(key), "the re-read certificate must verify")
+end
+
+function TestPQCX509:test_certificate_signed_by_pqc_ca()
+  lu.assertNotNil(self.alg, "Need at least one PQC signature algorithm available")
+  if not self.alg then return end
+
+  local cakey = pkey.new(self.alg)
+  local careq = openssl.x509.req.new(openssl.x509.name.new({ { CN = "pqc ca" } }))
+  careq:public(cakey)
+  lu.assertTrue(careq:sign(cakey))
+  local cacert = careq:to_x509(cakey, 30)
+  lu.assertNotNil(cacert, "the CA certificate must be produced")
+
+  -- a leaf, signed by that CA: X509_sign() rather than X509_REQ_sign()
+  local leafkey = pkey.new("ec", "prime256v1")
+  local csr = openssl.x509.req.new(openssl.x509.name.new({ { CN = "leaf" } }))
+  csr:public(leafkey)
+  lu.assertTrue(csr:sign(leafkey), "an ECDSA request is signed with sha256 as before")
+
+  local cert = csr:to_x509(leafkey, 30)
+  lu.assertNotNil(cert, "the leaf must be produced")
+  lu.assertTrue(cert:sign(cakey, cacert),
+    string.format("%s must be able to sign a certificate", self.alg))
+  lu.assertTrue(cert:verify(cakey), "the leaf must verify against the PQC CA key")
+end
+
+function TestPQCX509:test_crl_signed_by_pqc_key()
+  lu.assertNotNil(self.alg, "Need at least one PQC signature algorithm available")
+  if not self.alg then return end
+
+  local cakey = pkey.new(self.alg)
+  local careq = openssl.x509.req.new(openssl.x509.name.new({ { CN = "pqc crl ca" } }))
+  careq:public(cakey)
+  lu.assertTrue(careq:sign(cakey))
+  local cacert = careq:to_x509(cakey, 30)
+  lu.assertNotNil(cacert)
+
+  local crl, err = openssl.x509.crl.new({}, cacert, cakey)
+  lu.assertNotNil(crl, string.format("%s crl.new failed: %s", self.alg, tostring(err)))
+  lu.assertTrue(crl:verify(cakey), "the CRL must verify against the CA key")
+end
+
+function TestPQCX509:test_explicit_null_digest_is_accepted()
+  lu.assertNotNil(self.alg, "Need at least one PQC signature algorithm available")
+  if not self.alg then return end
+
+  local key = pkey.new(self.alg)
+  local req = openssl.x509.req.new(openssl.x509.name.new({ { CN = "null digest" } }))
+  req:public(key)
+  -- the spelling the OpenSSL command line uses has to be writable in Lua too
+  lu.assertTrue(req:sign(key, "NULL"), "md_alg = 'NULL' means no digest")
+end
+
+function TestPQCX509:test_refused_digest_reports_the_digest()
+  lu.assertNotNil(self.alg, "Need at least one PQC signature algorithm available")
+  if not self.alg then return end
+
+  local key = pkey.new(self.alg)
+  local req = openssl.x509.req.new(openssl.x509.name.new({ { CN = "wrong digest" } }))
+  req:public(key)
+
+  -- SHA256 is not a digest this key can use; the failure must say so.
+  local ok, err = req:sign(key, "sha256")
+  lu.assertNil(ok, "a digest the key refuses must not be reported as success")
+  lu.assertIsString(err)
+  lu.assertStrContains(err:lower(), "digest",
+    "the error must name the digest check, not a stale provider probe")
+  lu.assertNotStrContains(err, "shared library",
+    "module-load provider probes must not be reported as this failure")
+end

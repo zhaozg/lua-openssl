@@ -20,6 +20,7 @@ here if it drifts from the standard.
 local lu = require("luaunit")
 
 local openssl = require("openssl")
+local helper = require("helper")
 local digest = openssl.digest
 local cipher = openssl.cipher
 local hmac = openssl.hmac
@@ -181,4 +182,117 @@ function TestSM4:testGCMRoundTripAndTagMismatch()
   -- the ciphertext, not the tag, is what changed this time
   local badct = string.char(flip_low_bit(ct:byte(1))) .. ct:sub(2)
   lu.assertNil(decrypt(badct, tag), "tampered ciphertext must not decrypt either")
+end
+
+--[[
+SM2 in X.509.
+
+An SM2 key signs SM3: the algorithm carries its own hash, exactly as EdDSA
+and the PQC signature algorithms do, so the X.509 signers must not default it
+to sha256 the way RSA and ECDSA are defaulted.  Before this, req:sign(sm2key)
+and req:to_x509(sm2key) failed unless every single call spelled "sm3" out,
+while `openssl req -x509 -key sm2.key -sm3` -- the same operation from the
+command line -- worked.
+
+The cases below mostly do not name a digest: they ask the library for it, and
+then check the AlgorithmIdentifier that ended up in the certificate, because
+"it returned true" is not the same as "it wrote the right OID".  One case does
+name one, to pin the other half of the rule: an explicit md_alg still wins.
+]]
+TestSM2X509 = {}
+
+-- A key this build can actually generate; the `sm2` feature flag only says the
+-- object database knows the name.
+--
+-- The binding switches its SM2 code on at compile time from
+-- OPENSSL_VERSION_NUMBER >= 1.1.1 (private.h: OPENSSL_SUPPORT_SM2), so on
+-- 1.0.2 an "SM2" key is an ordinary EC key and sha256 really is the right
+-- default for it -- there is nothing to assert there.  LibreSSL has no SM2
+-- signing either.
+local function sm2_key()
+  if helper.libressl or not helper.version_ge(1, 1, 1) then return nil end
+  local ok, key = pcall(openssl.pkey.new, "ec", "SM2")
+  if ok and key then return key end
+  return nil
+end
+
+function TestSM2X509:test_self_signed_certificate_signed_with_sm3()
+  local key = sm2_key()
+  if not key then
+    lu.skip("this build cannot generate an SM2 key")
+  end
+
+  local x509 = openssl.x509
+  local req = x509.req.new(x509.name.new({ { CN = "sm2 self signed" } }))
+  req:public(key)
+
+  -- no md_alg argument: the key must choose SM3 for itself
+  local ok, err = req:sign(key)
+  lu.assertTrue(ok, "SM2 request signing must default to SM3, got: " .. tostring(err))
+  lu.assertTrue(req:verify(), "the request must verify under its own public key")
+
+  local cert, cerr = req:to_x509(key, 30)
+  lu.assertNotNil(cert, "SM2 certificate: " .. tostring(cerr))
+  lu.assertTrue(cert:verify(key), "the certificate must verify under the SM2 key")
+  -- the OID, not just "it said true": sm2sign-with-SM3.  Its readable name is
+  -- "SM2-with-SM3" on 3.x and "sm3WithSM2Sign" on 1.1.1 (the object database
+  -- renamed it), so the assertion is on the digest inside the name.
+  local name = cert:parse(true).sig_alg:get():txt():lower()
+  lu.assertStrContains(name, "sm3",
+    "the certificate must carry sm2sign-with-SM3, not a digestless or sha256 algorithm")
+  lu.assertNotStrContains(name, "sha")
+
+  -- X509_sign() rather than X509_REQ_sign(): a leaf signed by an SM2 CA
+  local leafkey = openssl.pkey.new("ec", "prime256v1")
+  local csr = x509.req.new(x509.name.new({ { CN = "leaf" } }))
+  csr:public(leafkey)
+  lu.assertTrue(csr:sign(leafkey), "an ECDSA request still defaults to sha256")
+  local leaf = csr:to_x509(leafkey, 30)
+  lu.assertNotNil(leaf)
+  lu.assertTrue(leaf:sign(key, cert), "an SM2 CA must be able to sign a certificate")
+  lu.assertTrue(leaf:verify(key))
+  lu.assertStrContains(leaf:parse(true).sig_alg:get():txt():lower(), "sm3")
+end
+
+-- The other half of the rule: an explicit md_alg still wins over the key's
+-- own default -- the helper decides for the key only when the caller said
+-- nothing.  An SM2 key + SHA256 is a bad place to check that: 3.x and Tongsuo
+-- refuse the pair while 1.1.1 signs ECDSA-with-SHA256 with the curve key, and
+-- both are correct for that version.  ECDSA + SHA384 is accepted everywhere in
+-- the matrix, so the "explicit argument is respected" half is checked there.
+function TestSM2X509:test_explicit_digest_is_still_honoured()
+  local key = assert(openssl.pkey.new("ec", "prime256v1"))
+  local x509 = openssl.x509
+
+  local req = x509.req.new(x509.name.new({ { CN = "explicit" } }))
+  req:public(key)
+  lu.assertTrue(req:sign(key, "sha384"))
+  local cert = req:to_x509(key, 30, "sha384")
+  lu.assertStrContains(cert:parse(true).sig_alg:get():txt():lower(), "sha384",
+    "an explicit md_alg must be the digest that is used")
+
+  -- the same key, with no md_alg: sha256 as before
+  local dflt = x509.req.new(x509.name.new({ { CN = "default" } }))
+  dflt:public(key)
+  lu.assertTrue(dflt:sign(key))
+  lu.assertStrContains(dflt:to_x509(key, 30):parse(true).sig_alg:get():txt():lower(),
+    "sha256", "an ECDSA key still defaults to sha256")
+end
+
+function TestSM2X509:test_crl_signed_by_sm2_key()
+  local key = sm2_key()
+  if not key then
+    lu.skip("this build cannot generate an SM2 key")
+  end
+
+  local x509 = openssl.x509
+  local req = x509.req.new(x509.name.new({ { CN = "sm2 crl ca" } }))
+  req:public(key)
+  lu.assertTrue(req:sign(key))
+  local cacert = req:to_x509(key, 30)
+  lu.assertNotNil(cacert)
+
+  local crl, err = x509.crl.new({}, cacert, key)
+  lu.assertNotNil(crl, "SM2 CRL: " .. tostring(err))
+  lu.assertTrue(crl:verify(key), "the CRL must verify under the SM2 key")
 end

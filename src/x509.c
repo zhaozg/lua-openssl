@@ -1282,8 +1282,16 @@ sign x509
 @function sign
 @tparam openssl.evp_pkey pkey private key to sign x509
 @tparam x509|x509_name cacert or cacert x509_name
-@tparam[opt='sha1WithRSAEncryption'] string|md_digest md_alg
+@tparam[opt] string|evp_digest md_alg digest to sign with; when omitted the
+ key decides: "sha256" for RSA/EC, "sm3" for SM2, and no
+ digest at all for EdDSA and the PQC signature algorithms (ML-DSA, SLH-DSA,
+ Falcon), which hash internally.  Write "NULL" (or "none") to ask for that
+ explicitly.
 @treturn boolean result true for check pass
+@usage
+ local ok = cert:sign(cakey, cacert)                  -- key's own digest
+ local ok = cert:sign(cakey, cacert, "sha384")         -- explicit
+ local ok = cert:sign(mldsa_key, mldsa_ca)            -- ML-DSA: no digest
 */
 static int openssl_x509_sign(lua_State*L)
 {
@@ -1327,7 +1335,10 @@ static int openssl_x509_sign(lua_State*L)
 
     if (ret == 1)
     {
-      md = get_digest(L, i, "sha256");
+      /* The key picks the digest when the caller did not: SM3 for SM2, none
+       * at all for EdDSA / ML-DSA / SLH-DSA (they hash inside). */
+      md = get_digest_for_pkey(L, i, "sha256", pkey);
+      ERR_clear_error();
       ret = X509_sign(x, pkey, md);
       if (ret > 0) ret = 1;
     }

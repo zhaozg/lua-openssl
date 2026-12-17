@@ -519,6 +519,10 @@ static int openssl_provider_load_pqc(lua_State *L)
         OSSL_PROVIDER_unload(prov);
       }
     }
+    /* A name that is not installed is an expected outcome of trying four of
+     * them, not something the caller can act on; do not leave those failures
+     * at the head of the error queue for the next unrelated call to report. */
+    ERR_clear_error();
   }
 
   return 1;
@@ -557,6 +561,14 @@ int luaopen_provider(lua_State *L)
       OSSL_PROVIDER_try_load(NULL, auto_pqc_providers[i], 1);
     }
   }
+
+  /* A provider that is not installed is not an error -- the probe is a
+   * best-effort guess.  Its failures, though, are left in the thread's error
+   * queue and are what every later openssl_pushresult() reported first -- the
+   * "could not load the shared library" that cipher:final() and the KEM path
+   * had to clear away locally before running.  Drop them here, where they are
+   * created, so the queue starts empty for the first real call. */
+  ERR_clear_error();
 
   return 1;
 }

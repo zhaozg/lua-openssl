@@ -31,7 +31,6 @@ sign_verify_init_ctx(lua_State *L, EVP_PKEY *pkey,
                      EVP_MD_CTX **out_ctx, const EVP_MD **out_md,
                      int is_sign)
 {
-  const char   *md_alg;
   const EVP_MD *md;
   EVP_MD_CTX   *ctx;
   EVP_PKEY_CTX *pctx = NULL;
@@ -39,21 +38,20 @@ sign_verify_init_ctx(lua_State *L, EVP_PKEY *pkey,
 
 #if defined(OPENSSL_SUPPORT_SM2)
   int           is_SM2 = 0;
-#endif
 
-  md_alg = "sha256";
-#if defined(OPENSSL_SUPPORT_SM2)
   is_SM2 = openssl_pkey_is_sm2(pkey);
-  if (is_SM2) md_alg = "sm3";
 #endif
 
-  /* For EdDSA keys (Ed25519, Ed448) and PQC signature algorithms (ML-DSA, etc.),
-   * allow NULL digest as they use internal hash functions.
-   * Uses shared helper evp_pkey_needs_null_digest() defined in core.c. */
+  /* EdDSA and the PQC signature algorithms hash internally, and for them the
+   * digest argument is *ignored* rather than refused -- the @tparam note
+   * below promises that, so do not route them through get_digest_for_pkey()
+   * (which would honour an explicit "sha256" and fail).  Everything else
+   * asks the key what it wants: SM3 for SM2, sha256 for RSA/EC.  Same helper
+   * as the X.509 signers in misc.c. */
   if (evp_pkey_needs_null_digest(pkey)) {
     md = NULL;
   } else {
-    md = get_digest(L, md_alg_idx, md_alg);
+    md = get_digest_for_pkey(L, md_alg_idx, "sha256", pkey);
   }
 
 #if defined(OPENSSL_SUPPORT_SM2)

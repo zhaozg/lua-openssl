@@ -179,6 +179,36 @@ The new PQC-related code paths lack proper LDoc documentation (`@tparam`/`@tretu
 - [ ] Add support for X.509 certificates with composite keys
 - [ ] Add hybrid signature operations (e.g., ECDSA + ML-DSA)
 
+  Blocked upstream, not here: none of the libraries this binding targets has
+  composite/hybrid keys yet.  OpenSSL 3.5 and 4.0 ship ML-DSA/ML-KEM/SLH-DSA
+  but no composite signature algorithm (`openssl list -signature-algorithms`
+  has none), Tongsuo 8.5.0's object database has no composite OID, and its
+  "hybrid" support is TLS-layer key exchange only (the `X25519MLKEM768` /
+  `curveSM2MLKEM768` groups already reachable through
+  `ssl.ctx:set_pqc_hybrid_groups()`); the matching `mlx` keymgmt has no
+  encoder, so such a private key cannot even be written to PKCS#8.  There is
+  nothing to bind until an implementation exists -- when one does, it arrives
+  as an ordinary EVP_PKEY type and the X.509 path below needs no change.
+
+#### 3.4 X.509 with PQC keys ✅ (Completed)
+- [x] Certificate requests, certificates and CRLs signed with a PQC key
+  (ML-DSA, SLH-DSA, Falcon) and with EdDSA keys
+- [x] `get_digest_for_pkey()` / `openssl_pkey_default_digest()`: the signing
+  key picks the digest when the caller names none (none for the algorithms
+  that hash internally, SM3 for SM2, the old default otherwise); an explicit
+  `md_alg` still wins, including the literal `"NULL"` / `"none"`
+- [x] `x509:sign`, `x509_req:new` / `:sign` / `:to_x509`, `x509_crl:new` /
+  `:sign` / `:diff`, `cms:add_signers` all go through the same helper
+- [x] `x509_crl.new()` no longer compares the signature length against
+  `EVP_PKEY_size()`, which rejected every EC and SM2 key
+- [x] Provider probes at module load no longer leave "could not load the
+  shared library" at the head of the error queue
+- [x] Tests: `test/9.pqc.lua` (TestPQCX509), `test/2.sm.lua`
+  (TestSM2X509), `test/eddsa.lua` (Ed25519 certificate),
+  `test/5.x509_crl.lua` (EC-signed CRL)
+
+  Composite/hybrid key certificates are **not** covered -- see 3.2 above.
+
 #### 3.3 Performance Optimization
 - [ ] Benchmark PQC key generation, signing, and verification
 - [ ] Consider batch key generation for testing

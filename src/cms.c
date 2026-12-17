@@ -771,9 +771,12 @@ openssl_cms_add_signers(lua_State *L)
   CMS_ContentInfo *cms = CHECK_OBJECT(1, CMS_ContentInfo, "openssl.cms");
   X509            *signer = CHECK_OBJECT(2, X509, "openssl.x509");
   EVP_PKEY        *pkey = CHECK_OBJECT(3, EVP_PKEY, "openssl.evp_pkey");
-  const EVP_MD    *sign_md = get_digest(L, 4, "sha256");
+  /* pkey picks the digest when md is omitted: SM3 for SM2, none for EdDSA /
+   * PQC signature algorithms */
+  const EVP_MD    *sign_md = get_digest_for_pkey(L, 4, "sha256", pkey);
   unsigned int     flags = luaL_optint(L, 5, 0);
 
+  ERR_clear_error();
   CMS_SignerInfo *si = CMS_add1_signer(cms, signer, pkey, sign_md, flags);
   if (si == NULL) {
     return openssl_pushresult(L, 0);

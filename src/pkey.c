@@ -214,8 +214,11 @@ openssl_pkey_is_private(EVP_PKEY *pkey)
 #endif
 }
 
+/* Not static: src/misc.c needs it to pick SM3 as the default digest for a
+ * signer key (get_digest_for_pkey()), and private.h declares it under the
+ * same OPENSSL_SUPPORT_SM2 guard as this definition. */
 #if defined(OPENSSL_SUPPORT_SM2)
-static int
+int
 openssl_pkey_is_sm2(const EVP_PKEY *pkey)
 {
   int id;

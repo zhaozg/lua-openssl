@@ -285,6 +285,33 @@ function TestEdDSA:testEd25519MultipleSignatures()
   assert(not pkey.verify(key, messages[1], signatures[2]))
 end
 
+
+-- X.509 with an EdDSA key.
+--
+-- Ed25519 hashes inside itself, so it has to be handed a NULL digest, not the
+-- sha256 the X.509 signers defaulted to.  req:sign(), req:to_x509() and
+-- cert:sign() failed for exactly the key pkey:sign() signed a bare message
+-- with.  Nothing here names a digest: the key chooses.
+function TestEdDSA:testEd25519Certificate()
+  if not pkey.ED25519 or helper.libressl then
+    lu.skip("Ed25519 not supported on this platform")
+  end
+
+  local ctx = assert(pkey.ctx_new("ED25519"))
+  local key = assert(ctx:keygen())
+  local x509 = openssl.x509
+
+  local req = assert(x509.req.new(x509.name.new({ { CN = "ed25519" } })))
+  req:public(key)
+  lu.assertTrue(req:sign(key), "an Ed25519 request must sign without a digest argument")
+  lu.assertTrue(req:verify(), "the request must verify under its own public key")
+
+  local cert, err = req:to_x509(key, 30)
+  lu.assertNotNil(cert, "Ed25519 certificate: " .. tostring(err))
+  lu.assertTrue(cert:verify(key), "the certificate must verify under the Ed25519 key")
+  lu.assertEquals(cert:parse(true).sig_alg:get():txt(), "ED25519",
+    "the certificate must carry the id-Ed25519 algorithm, not a digest one")
+end
 -- Standalone entry point kept for `lua eddsa.lua`, but only when this file is the
 -- script being run.  test/test.lua dofile()s it, and an unconditional
 -- os.exit(lu.LuaUnit.run()) here runs the suite on the spot and kills the
