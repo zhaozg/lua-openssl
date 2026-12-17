@@ -151,9 +151,10 @@ static int openssl_digest_fetch(lua_State *L)
 
   if (md != NULL) {
     PUSH_OBJECT(md, "openssl.evp_digest");
-    /* Mark this as a fetched object that needs to be freed */
-    lua_pushboolean(L, 1);
-    lua_rawsetp(L, LUA_REGISTRYINDEX, md);
+    /* One owning reference: this userdata's __gc drops exactly this one.
+     * A second fetch of the same digest returns the same EVP_MD with the
+     * refcount at 2, and both userdata must free -- see misc.c. */
+    openssl_fetched_ref_up(L, md);
     return 1;
   }
 
@@ -194,16 +195,10 @@ static int openssl_digest_gc(lua_State *L)
 {
   EVP_MD *md = CHECK_OBJECT(1, EVP_MD, "openssl.evp_digest");
 
-  /* Check if this is a fetched object that needs to be freed */
-  lua_rawgetp(L, LUA_REGISTRYINDEX, md);
-  if (lua_toboolean(L, -1)) {
-    /* This is a fetched object, free it */
+  /* Only a userdata that came out of digest.fetch() holds a reference;
+   * digest.get() borrows the library's own object and must free nothing. */
+  if (openssl_fetched_ref_down(L, md))
     EVP_MD_free(md);
-    /* Remove the marker */
-    lua_pushnil(L);
-    lua_rawsetp(L, LUA_REGISTRYINDEX, md);
-  }
-  lua_pop(L, 1);
 
   return 0;
 }

@@ -133,9 +133,11 @@ openssl_is_null_digest_name(const char *name)
  *
  * No version number is compared and nothing is allocated: the key's own type
  * is what X509_sign() dispatches on.  (An earlier attempt asked the ctrl
- * chain by signing with a throwaway EVP_PKEY_CTX; on OpenSSL 3.0 that left a
- * fetched EVP_MD behind -- 248 bytes definitely lost under valgrind -- so the
- * question is now put to the key without building a ctx.)
+ * chain instead, driving a throwaway EVP_PKEY_CTX -- more machinery than the
+ * question needs, and it had to pay for the answer.  The 248 bytes valgrind
+ * reported around then turned out not to come from it: that leak was the
+ * fetch marker in digest.c/cipher.c, see openssl_fetched_ref_* below.  A
+ * default-digest helper still has no business building a ctx.)
  */
 #if defined(OPENSSL_SUPPORT_SM2)
 static int
@@ -543,3 +545,74 @@ bin2hex(const unsigned char *src, char *dst, int len)
   dst[i * 2] = '\0';
   return i * 2;
 }
+/* ---------------------------------------------------------------------------
+ * Who owns a fetched algorithm, and how many of us there are
+ *
+ * EVP_MD_fetch() and EVP_CIPHER_fetch() hand back one reference the caller
+ * owns -- and OpenSSL hands the *same object* to every caller that names the
+ * same algorithm: fetch "SHA256" twice and the refcount is 2, not two
+ * objects.  Each result gets its own Lua userdata, so each userdata's __gc
+ * has to drop one reference.  Anything else leaves a reference behind for
+ * good, and a fetched EVP_MD is 248 bytes that no later call will ever
+ * release.
+ *
+ * The marker in the registry used to be a boolean keyed by the pointer.
+ * That says "somebody owns this", which is not the question the __gc has to
+ * answer -- it has to know whether *this* userdata's reference is still
+ * owed.  The first __gc to run freed a reference and cleared the key; every
+ * later __gc found nothing and did nothing.  So:
+ *
+ *   local a = digest.fetch('SHA256')
+ *   local b = digest.fetch('SHA256')
+ *   a, b = nil, nil
+ *   collectgarbage()
+ *
+ * lost one EVP_MD (248 bytes, valgrind: definitely lost), and test/
+ * fetchable.lua -- which fetches the same digest in every test -- was
+ * enough to fail the Valgrind job on 3.5 and the Tongsuo one.
+ *
+ * A count is the whole fix.  It is still keyed by the pointer, so the
+ * single-owner case costs exactly what it did before, and borrowed objects
+ * (digest.get(), cipher.get(): never counted) still free nothing.
+ * ------------------------------------------------------------------------- */
+
+#if (OPENSSL_VERSION_NUMBER >= 0x30000000L) && !defined(LIBRESSL_VERSION_NUMBER)
+/* Push_object() of a freshly fetched algorithm: one more owner to account for. */
+void
+openssl_fetched_ref_up(lua_State *L, const void *object)
+{
+  int owners = 0;
+
+  lua_rawgetp(L, LUA_REGISTRYINDEX, object);
+  if (lua_isnumber(L, -1)) owners = (int)lua_tointeger(L, -1);
+  lua_pop(L, 1);
+
+  lua_pushinteger(L, owners + 1);
+  lua_rawsetp(L, LUA_REGISTRYINDEX, object);
+}
+
+/* A userdata is going away: drop its reference.  Returns 1 when the object
+ * must now be released (this userdata owned it), 0 when it was borrowed. */
+int
+openssl_fetched_ref_down(lua_State *L, const void *object)
+{
+  int owners = 0;
+
+  lua_rawgetp(L, LUA_REGISTRYINDEX, object);
+  if (lua_isnumber(L, -1)) owners = (int)lua_tointeger(L, -1);
+  lua_pop(L, 1);
+
+  if (owners <= 0) return 0;
+
+  if (owners == 1) {
+    lua_pushnil(L);
+    lua_rawsetp(L, LUA_REGISTRYINDEX, object);
+  } else {
+    lua_pushinteger(L, owners - 1);
+    lua_rawsetp(L, LUA_REGISTRYINDEX, object);
+  }
+
+  return 1;
+}
+#endif
+

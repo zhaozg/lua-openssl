@@ -130,9 +130,10 @@ static int openssl_cipher_fetch(lua_State *L)
 
   if (cipher != NULL) {
     PUSH_OBJECT(cipher, "openssl.evp_cipher");
-    /* Mark this as a fetched object that needs to be freed */
-    lua_pushboolean(L, 1);
-    lua_rawsetp(L, LUA_REGISTRYINDEX, cipher);
+    /* One owning reference: this userdata's __gc drops exactly this one.
+     * A second fetch of the same cipher returns the same EVP_CIPHER with the
+     * refcount at 2, and both userdata must free -- see misc.c. */
+    openssl_fetched_ref_up(L, cipher);
     return 1;
   }
 
@@ -173,16 +174,10 @@ static int openssl_cipher_gc(lua_State *L)
 {
   EVP_CIPHER *cipher = CHECK_OBJECT(1, EVP_CIPHER, "openssl.evp_cipher");
 
-  /* Check if this is a fetched object that needs to be freed */
-  lua_rawgetp(L, LUA_REGISTRYINDEX, cipher);
-  if (lua_toboolean(L, -1)) {
-    /* This is a fetched object, free it */
+  /* Only a userdata that came out of cipher.fetch() holds a reference;
+   * cipher.get() borrows the library's own object and must free nothing. */
+  if (openssl_fetched_ref_down(L, cipher))
     EVP_CIPHER_free(cipher);
-    /* Remove the marker */
-    lua_pushnil(L);
-    lua_rawsetp(L, LUA_REGISTRYINDEX, cipher);
-  }
-  lua_pop(L, 1);
 
   return 0;
 }

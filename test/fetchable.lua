@@ -75,6 +75,37 @@ function TestDigestFetch:testFetchNonExistentProvider()
   lu.assertTrue(string.find(err, 'provider') ~= nil)
 end
 
+-- OpenSSL does not hand out a fresh EVP_MD per fetch: the second
+-- digest.fetch('SHA256') returns the *same* object with the refcount raised,
+-- and both userdata owe one release.  The registry marker used to be a
+-- boolean keyed by the pointer -- enough to say "somebody owns this", not
+-- enough to say how many -- so the first __gc freed a reference and cleared
+-- the key, and every later __gc freed nothing: one EVP_MD, 248 bytes, left
+-- behind for good on every run of this file.
+--
+-- Lua cannot see that directly; the Valgrind job is the assertion.  What
+-- this case can check is the other half of the contract: two fetches are two
+-- userdata, and collecting the first one must not take the second one's
+-- reference with it.
+function TestDigestFetch:testSameAlgorithmFetchedTwice()
+  local first = digest.fetch('SHA256')
+  local second = digest.fetch('SHA256')
+  lu.assertNotNil(first)
+  lu.assertNotNil(second)
+  lu.assertTrue(first ~= second, "two fetches, two userdata")
+
+  first = nil
+  collectgarbage()
+  collectgarbage()
+
+  -- the surviving handle still holds a reference of its own
+  lu.assertEquals(#second:digest(self.msg), 32)
+
+  second = nil
+  collectgarbage()
+  collectgarbage()
+end
+
 function TestDigestFetch:testFetchedDigestInfo()
   local md = digest.fetch('SHA256')
   lu.assertNotNil(md)
@@ -166,6 +197,28 @@ function TestCipherFetch:testFetchNonExistentProvider()
   lu.assertNil(c)
   lu.assertNotNil(err)
   lu.assertTrue(string.find(err, 'provider') ~= nil)
+end
+
+-- Same story as testSameAlgorithmFetchedTwice, for EVP_CIPHER: one object,
+-- refcount 2, two userdata, two releases owed (296 bytes if one is missed).
+function TestCipherFetch:testSameAlgorithmFetchedTwice()
+  local first = cipher.fetch('AES-256-CBC')
+  local second = cipher.fetch('AES-256-CBC')
+  lu.assertNotNil(first)
+  lu.assertNotNil(second)
+  lu.assertTrue(first ~= second, "two fetches, two userdata")
+
+  first = nil
+  collectgarbage()
+  collectgarbage()
+
+  -- the survivor still decrypts on its own reference
+  local encrypted = second:encrypt(self.msg, self.key, self.iv)
+  lu.assertEquals(second:decrypt(encrypted, self.key, self.iv), self.msg)
+
+  second = nil
+  collectgarbage()
+  collectgarbage()
 end
 
 function TestCipherFetch:testFetchedCipherInfo()
