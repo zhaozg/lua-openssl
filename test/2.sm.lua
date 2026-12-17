@@ -227,27 +227,18 @@ local function sm2_key()
   return nil
 end
 
--- Can this build sign SM3 under an SM2 key at all?
+-- Is this key an SM2 key as far as OpenSSL is concerned?
 --
--- On 1.1.1 the answer is no, and it is the library that says so, not the
--- binding: an SM2 key there is an EC key on the SM2 curve whose pkey method
--- lists the digests it accepts in EVP_PKEY_CTRL_MD -- sha1 to sha512 plus the
--- sha3 family, no SM3 -- so everything that names SM3 fails with
--- "invalid digest type".  The command line is refused the very same way on
--- that version:
---
---   $ openssl req -x509 -key sm2.key -sm3
---   pkey_ec_ctrl:invalid digest type
---
--- Aliasing the key to SM2 first (pkey:as_sm2(), 1.1.1's
--- EVP_PKEY_set_alias_type) does not rescue it either: X509_REQ_sign() with
--- that key then fails outright.  3.x and Tongsuo have the SM2 keymgmt and
--- take SM3 from an SM2 key without being asked, which is what the SM3 cases
--- below assert.  Ask by doing, so no version number is compared here.
-local function sm2_sm3_available(key)
-  local req = openssl.x509.req.new(openssl.x509.name.new({ { CN = "probe" } }))
-  req:public(key)
-  return (req:sign(key, "sm3")) and true or false
+-- parse().type is the module's name for the key type, which is NID_sm2
+-- exactly when OpenSSL says so: 3.x and Tongsuo report that for an SM2 key,
+-- fresh or read back from PEM, and 1.1.1 does too once the key has been
+-- aliased with pkey:as_sm2().  An SM2-curve key that was never aliased is
+-- an ordinary EC key on 1.1.1, and the EC pkey method there refuses SM3
+-- outright -- `openssl req -x509 -key sm2.key -sm3` fails the same way on
+-- that version, with "pkey_ec_ctrl: invalid digest type" -- so there the key
+-- cannot choose SM3 and the default has to stay what it always was, sha256.
+local function sm2_is_sm2_type(key)
+  return key:parse().type == "SM2"
 end
 
 function TestSM2X509:test_self_signed_certificate_signed_with_sm3()
@@ -255,9 +246,10 @@ function TestSM2X509:test_self_signed_certificate_signed_with_sm3()
   if not key then
     lu.skip("this build cannot generate an SM2 key")
   end
-  if not sm2_sm3_available(key) then
-    lu.skip("this build refuses SM3 under an SM2 key (1.1.1: pkey_ec_ctrl "
-      .. "invalid digest type); test_default_digest_falls_back covers it")
+  if not sm2_is_sm2_type(key) then
+    lu.skip("this key is an EC key to OpenSSL, and the EC pkey method refuses "
+      .. "SM3 (1.1.1: pkey_ec_ctrl invalid digest type); "
+      .. "test_default_digest_falls_back_when_sm3_is_refused covers that")
   end
 
   local x509 = openssl.x509
@@ -322,8 +314,8 @@ function TestSM2X509:test_crl_signed_by_sm2_key()
   if not key then
     lu.skip("this build cannot generate an SM2 key")
   end
-  if not sm2_sm3_available(key) then
-    lu.skip("this build refuses SM3 under an SM2 key")
+  if not sm2_is_sm2_type(key) then
+    lu.skip("this key is an EC key to OpenSSL, which refuses SM3 under it")
   end
 
   local x509 = openssl.x509
@@ -360,10 +352,10 @@ function TestSM2X509:test_default_digest_falls_back_when_sm3_is_refused()
   lu.assertTrue(cert:verify(key))
 
   local name = cert:parse(true).sig_alg:get():txt():lower()
-  if sm2_sm3_available(key) then
-    lu.assertStrContains(name, "sm3", "a key that takes SM3 must default to it")
+  if sm2_is_sm2_type(key) then
+    lu.assertStrContains(name, "sm3", "an SM2 key must default to SM3")
   else
     lu.assertStrContains(name, "sha256",
-      "a key that refuses SM3 must keep the digest it had before")
+      "a key that cannot sign SM3 must keep the digest it had before")
   end
 end

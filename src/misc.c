@@ -117,46 +117,37 @@ openssl_is_null_digest_name(const char *name)
   return name != NULL && (strcasecmp(name, "NULL") == 0 || strcasecmp(name, "none") == 0);
 }
 
-/* Does this key take SM3 as its signature digest?
+/* Is this key an SM2 key as far as OpenSSL is concerned?
  *
- * On 3.x an SM2 key is the SM2 keymgmt and answers yes.  On 1.1.1 an SM2
- * key is an ordinary EC key on the SM2 curve, and the EC pkey method there
- * lists the digests it accepts in its EVP_PKEY_CTRL_MD handler -- sha1 to
- * sha512 plus the sha3 family, no SM3.  "invalid digest type" is the answer
- * there, and not only for this binding: `openssl req -x509 -key sm2.key
- * -sm3` fails the same way on 1.1.1.  Aliasing the key to EVP_PKEY_SM2
- * (pkey:as_sm2()) makes that ctrl accept SM3, but X509_REQ_sign() with the
- * aliased key fails outright -- measured on 1.1.1w -- so there is no way to
- * get an SM3 certificate out of 1.1.1 at all.
+ * 3.x and Tongsuo report NID_sm2 for an SM2 key -- freshly generated or read
+ * back from DER/PEM -- and so does 1.1.1 once the key has been aliased with
+ * pkey:as_sm2() (EVP_PKEY_set_alias_type(pkey, EVP_PKEY_SM2)).
  *
- * Which means a default of SM3 would turn signing into a hard failure on a
- * key that has always been signable (as ECDSA-with-SHA256).  Ask the ctrl
- * chain instead of comparing version numbers: the key that says yes here is
- * the key that will sign.
+ * An SM2-curve key that was never aliased is an ordinary EC key on 1.1.1, and
+ * the EC pkey method there refuses SM3 outright: its EVP_PKEY_CTRL_MD handler
+ * lists sha1 to sha512 plus the sha3 family, no SM3.  That is not a quirk of
+ * this binding -- `openssl req -x509 -key sm2.key -sm3` fails the same way on
+ * 1.1.1 with "pkey_ec_ctrl: invalid digest type" -- so defaulting such a key
+ * to SM3 would turn signing into a hard failure on a key that has always
+ * been signable, as ECDSA-with-SHA256.
+ *
+ * No version number is compared and nothing is allocated: the key's own type
+ * is what X509_sign() dispatches on.  (An earlier attempt asked the ctrl
+ * chain by signing with a throwaway EVP_PKEY_CTX; on OpenSSL 3.0 that left a
+ * fetched EVP_MD behind -- 248 bytes definitely lost under valgrind -- so the
+ * question is now put to the key without building a ctx.)
  */
 #if defined(OPENSSL_SUPPORT_SM2)
 static int
-pkey_takes_sm3(EVP_PKEY *pkey)
+pkey_is_sm2_typed(const EVP_PKEY *pkey)
 {
-  EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(pkey, NULL);
-  int           ok = 0;
-
-  if (ctx == NULL) return 0;
-  ERR_set_mark();
-  /* sign_init() first: EVP_PKEY_CTX_ctrl() refuses a command while the
-   * operation is still undefined, which is what a fresh ctx has (3.x answers
-   * -2 "command not supported" there; 1.1.x happened to tolerate it). */
-  if (EVP_PKEY_sign_init(ctx) > 0)
-    ok = EVP_PKEY_CTX_set_signature_md(ctx, EVP_sm3()) > 0;
-  ERR_pop_to_mark();
-  EVP_PKEY_CTX_free(ctx);
-  return ok;
+  return EVP_PKEY_id(pkey) == NID_sm2;
 }
 #endif
 
 /* The digest a key signs with when the caller did not name one:
  *   EdDSA / ML-DSA / SLH-DSA / Falcon / keymgmt-only  -> NULL (hashes inside)
- *   SM2                                                -> SM3, when the key takes it
+ *   SM2                                                -> SM3, when it is an SM2 key
  *   everything else                                    -> def_alg
  *
  * NULL is a valid answer here and not a failed lookup: the callers below
@@ -167,7 +158,7 @@ openssl_pkey_default_digest(EVP_PKEY *pkey, const char *def_alg)
   if (pkey != NULL) {
     if (evp_pkey_needs_null_digest(pkey)) return NULL;
 #if defined(OPENSSL_SUPPORT_SM2)
-    if (openssl_pkey_is_sm2(pkey) && pkey_takes_sm3(pkey)) return EVP_sm3();
+    if (openssl_pkey_is_sm2(pkey) && pkey_is_sm2_typed(pkey)) return EVP_sm3();
 #endif
   }
   return def_alg != NULL ? EVP_get_digestbyname(def_alg) : NULL;
