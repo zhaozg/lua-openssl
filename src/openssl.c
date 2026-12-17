@@ -588,9 +588,10 @@ probe which algorithms the loaded library really offers
 Every field is answered by asking the library -- `EVP_get_cipherbyname()`,
 `EVP_get_digestbyname()`, `OBJ_txt2nid()` -- never by comparing version
 numbers, so a build configured `no-rc2` (or a cipher only an engine provides)
-is described correctly.  This is how to ask "can I use SM4 here?"; `cipher.get()`
-raises on an absent name instead of returning nil, and the message it raises
-says nothing about whether the name is absent or misspelled.
+is described correctly.  This is how to ask "can I use SM4 here?" without
+arguing with a message: `cipher.get()` / `digest.get()` answer `nil, message,
+why` with why "absent" or "unknown" for a name this build has no
+implementation for or does not know at all (see openssl_algorithm_get()).
 
 The set is deliberately small: the 国密 algorithms and the two weak ciphers
 vendors disagree about.  Everything else goes through `cipher.get()` /

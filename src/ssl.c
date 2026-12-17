@@ -181,7 +181,14 @@ openssl_ssl_ctx_new(lua_State *L)
 #else
   if (!SSL_CTX_set_cipher_list(ctx, ciphers))
 #endif
+  {
+    /* luaL_argerror() longjmps: anything allocated above has to go first,
+     * or a ctx_new("TLS", <bogus>) inside pcall() leaks the whole SSL_CTX
+     * (and the cipher list it built) to the end of the process.  The ctx is
+     * not reachable from Lua yet, so nothing else can free it. */
+    SSL_CTX_free(ctx);
     luaL_argerror(L, 2, "Error to set cipher list");
+  }
 
   PUSH_OBJECT(ctx, "openssl.ssl_ctx");
   SSL_CTX_set_app_data(ctx, openssl_mainthread(L));

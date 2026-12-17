@@ -2,11 +2,14 @@
 国密 parity (ROADMAP R-07): SM3 and SM4.
 
 SM3/SM4 are not a Tongsuo-only feature.  Upstream OpenSSL ships them since
-1.1.1, this tree's 1.0.2 build has them, LibreSSL 4.x has them -- measured on
-all eight targets of the matrix -- so these cases *run* on the stock builds
-instead of skipping there.  Only sm4-gcm really is missing elsewhere (it is
-absent on 1.1.1/3.x/4.0/LibreSSL and present on Tongsuo), and that is the one
-case that skips, naming the reason the library itself gave.
+1.1.1, LibreSSL 4.x has them -- measured on all eight targets of the matrix.
+Whether a given 1.0.2 build has them depends on how it was configured: ours
+locally does, the 1.0.2u one in CI does not (openssl.features().sm3 is false
+there, sm4-cbc and sm4-ecb are unknown names).  So the SM3 cases gate on
+features.sm3 and the SM4 ones on cipher.get(), which is the library's own
+answer; a build without them skips with that reason instead of raising.
+sm4-gcm is the one case that is really missing elsewhere (absent on
+1.1.1/3.x/4.0/LibreSSL and present on Tongsuo).
 
 The vectors are the published ones:
   SM3("abc")                  GB/T 32905, appendix A.1
@@ -118,6 +121,14 @@ function TestSM4:testECBVector()
 end
 
 function TestSM4:testCBCRoundTrip()
+  -- the same gate as testECBVector: a 1.0.2 build without SM4 has no such
+  -- cipher name at all, and cipher.encrypt() below would raise rather than
+  -- let the case skip.
+  local evp, err, why = cipher.get("sm4-cbc")
+  if not evp then
+    lu.skip(("sm4-cbc is %s in this build (%s)"):format(why, err))
+  end
+
   local key, iv = openssl.random(16), openssl.random(16)
   local msg = "the quick brown fox jumps over the lazy dog"
 
