@@ -1332,7 +1332,11 @@ openssl_ssl_ctx_set_tmp(lua_State *L)
         BN_set_word(e, RSA_F4);
         ret = RSA_generate_key_ex(rsa, 2048, e, NULL);
         BN_free(e);
-        if (ret != 0) {
+        /* RSA_generate_key_ex() returns 1 on success, like the dh/ecdh branches
+         * next to this one.  `ret != 0` threw away every key it had just made,
+         * so ctx:set_tmp() without a key file errored out on OpenSSL 1.0.x --
+         * and test/sslctx.lua calls exactly that. */
+        if (ret != 1) {
           RSA_free(rsa);
           rsa = NULL;
         }
