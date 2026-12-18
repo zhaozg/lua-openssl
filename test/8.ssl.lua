@@ -7,8 +7,11 @@ local bio, ssl = openssl.bio, openssl.ssl
 local unpack = table.unpack or unpack
 
 if not ok then
+  -- Keep the reason: without it the whole uv block below vanishes silently and
+  -- the suite still reports every case green (a broken package.cpath in an
+  -- earlier test file did exactly that -- the children could not require luv).
+  print("skip SSL, bacause luv not avalible: " .. tostring(uv))
   uv = nil
-  print("skip SSL, bacause luv not avalible")
 end
 
 TestSSL = {}
